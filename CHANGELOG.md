@@ -13,6 +13,82 @@ launcher's, which every listing file follows.
   `"type": "streamableHttp"`. Without it Cline falls back to its legacy SSE
   transport, which the hosted server does not speak.
 
+- Hosted gateway: a `resources/read` now spends the per-caller rate limit
+  (60 a minute per token), sharing one budget with `tools/call`, because
+  Cloud runs its own API routes for the caller to answer it
+  (`cloud://account/context`, layer5io/meshery-cloud#6606). The list
+  methods, `prompts/get`, `initialize` and `ping` stay free. A batch
+  carrying either is still refused uncounted. The `method` key still counts
+  however it is cased, and when any of two spellings names a counted
+  method. The caller `429` answers the refused message's `id`, read the
+  same way. Its log line now names the `method`. `resources/read` is not
+  mapped to a tool error: Cloud answers a missing organization inside the
+  resource. blowhorn-mcp-1010's descriptions say "tool calls and resource
+  reads".
+- Hosted docs: `hosted/README.md` describes what Cloud serves through
+  the gateway unchanged: tool titles and annotations, and from
+  layer5io/meshery-cloud#6606 output schemas, cursor paging, structured tool errors (`code`, `message`, `httpStatus`,
+  `errorCode`, `retryAfterSeconds`, `retryAt`, `remedy`), the
+  `cloud://account/context` resource and the `draft-posts` and
+  `weekly-results` prompts. Cloud contract items 6 and 7 name the new
+  methods and the parity rule for counting them.
+- Hosted smoke: `tools/list` is read to its last page (following
+  `nextCursor`, at most 20 pages). New feature-detected checks
+  `*-tool-annotations`, `*-resources` and `*-prompts`: a Cloud that does
+  not serve titles and annotations is a named skip, and one that does not
+  advertise the `resources` or `prompts` capability is a named skip citing
+  layer5io/meshery-cloud#6606; once served, every tool needs a title and
+  annotations with `readOnlyHint` true on reads and not on writes,
+  `resources/list` and `prompts/list` must list something, and a prompt with
+  no required argument must answer.
+- Hosted gateway: Cloud's `403` `insufficient_scope` step-up challenge, which
+  every tool can now answer (layer5io/meshery-cloud#6604 gates reads by
+  scope), gets the same `resource_metadata` rewrite as a `401`: it names
+  this origin's RFC 9728 document for the path the client used (`/` or
+  `/mcp`), so a client that re-authorizes from it targets the public
+  resource, never Cloud's. `error`, `scope`, `error_description` and the
+  body are kept byte for byte; a Bearer challenge on any other answer gets
+  the same rewrite, and a `403` without one is untouched. The challenge is
+  now parsed as auth-params, so text inside a quoted value is never mistaken for `resource_metadata`, and a malformed
+  challenge is replaced rather than passed with a foreign URL.
+- Hosted smoke: `user-token-write-scope` also requires each write's `403`
+  challenge to name `resource_metadata` for this origin's `/mcp` document,
+  so the live run proves the rewrite end to end.
+- Hosted smoke: ready for Cloud gating reads by scope
+  (layer5io/meshery-cloud#6604). The test account registers its client with,
+  and asks for, `openid offline_access` plus the contract scope of each read
+  tool it calls, kept only where the authorization server's
+  `scopes_supported` lists it, and never a write scope. Consent is given for
+  exactly those scopes: a consent form or consent request listing another
+  set fails without consenting. A new `user-token-read-scopes` check passes
+  when every read scope was advertised, requested and granted, fails when
+  the grant drops one, and is a named skip naming each scope Cloud does not
+  advertise yet (production today), whose tools are called as before. A read
+  refused with `403 insufficient_scope` fails, naming the tool and the scope,
+  and whether the smoke had requested it. The write-scope check reads the
+  needed scope as the first one Cloud's step-up challenge names.
+- Hosted README: a Cloud contract item for scopes; the stale notes that the
+  signed-in smoke had not run in production and that each run leaves an
+  OAuth client are corrected (both run, and RFC 7592 cleanup deletes it).
+- Hosted tool contract: every operation in
+  `hosted/schemas/hosted-mcp-tools.json` names its own scope, reads included
+  (`content:read`, `connections:read`, `events:read`, `schedule:read`,
+  `account:read`), as Cloud's catalog does, plus a one-line summary. A new
+  machine schema, `hosted/schemas/hosted-mcp-tools.schema.json`, holds the
+  file's shape, and a read must name a `:read` scope and a write a `:write`
+  one. No tool, floor or scope changes for the existing tools.
+- Hosted smoke: the write-scope check derives each write tool's scope from
+  the contract instead of one `content:write` for all, and a `403` whose
+  challenge names another scope than the contract's fails, naming the tool.
+  With today's tools every message reads as before.
+- Docs: the tool tables and counts in the README (new `## Tools` section),
+  `llms-install.md`, the skill and `hosted/README.md` (new `## Tool floors`)
+  are generated from the contract by `make generate`, and `make check` fails
+  when they drift or when hand-written copy, the listing's long description
+  included, states a tool count or names a tool or scope the contract does
+  not serve. Fixed drift on master: the hosted README's "seven reads" and the
+  skill's frontmatter, which did not mention uploads.
+
 - Hosted smoke: `mcp-get-landing` and `mcp-get-landing-root` ignore a
   Cloudflare Insights beacon the blowhorn.ai zone may append to the HTML.
   The Worker's page still has no script, and the CSP still does not allow

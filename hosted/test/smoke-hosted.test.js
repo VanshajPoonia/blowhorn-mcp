@@ -15,13 +15,13 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, GetPromptRequestSchema, ListPromptsRequestSchema, ListResourceTemplatesRequestSchema, ListResourcesRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { LANDING_HEADERS, landingPage } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
-import { TOOLS_CONTRACT, WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
+import { TOOLS_CONTRACT, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, scopeOf } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
-import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
+import { BASE_SCOPES, CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, MAX_LIST_PAGES, OPTIONAL_TOOLS, READ_TOOLS_CALLED, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, SURFACE_CHANGE, USER_AGENT, WRONG_AUDIENCE_RESOURCE, judgeToolAnnotations, listAll, run, scopePlan } from "../scripts/smoke-hosted.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "smoke-hosted.js");
 const GOOD = "mcp-user-token-0123456789abcdef";
@@ -133,9 +133,52 @@ function mediaResult(params, options) {
   return undefined;
 }
 
+/**
+ * One page of `items` for a cursor, `size` per page: the cursor is the next offset as a string, as an
+ * opaque server cursor would be. `loop` answers a cursor that never ends (the same one every time).
+ */
+function pageOf(items, key, params, size = Infinity, loop = false) {
+  const offset = Number(params?.cursor ?? 0);
+  const end = Math.min(offset + size, items.length);
+  const next = loop ? "again" : end < items.length ? String(end) : undefined;
+  return { [key]: items.slice(loop ? 0 : offset, loop ? size : end), ...(next ? { nextCursor: next } : {}) };
+}
+
+/** A tool's title and annotations as Cloud serves them, or as `annotations` breaks them. */
+function annotate(tool, annotations) {
+  const write = WRITE_TOOLS.includes(tool.name);
+  if (annotations === "some" && tool.name !== EXPECTED_TOOLS[0]) return tool;
+  const readOnlyHint = annotations === "wrong-read" && !write ? false : annotations === "wrong-write" && write ? true : !write;
+  return { ...tool, title: `Title of ${tool.name}`, annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false } };
+}
+
+/**
+ * Cloud's MCP answer. `options.surface` serves more of the protocol: `resources` and `prompts`
+ * (layer5io/meshery-cloud#6606) advertise and answer those capabilities (`"empty"` lists none, `"broken"`
+ * fails the list), `annotations` gives every tool a title and annotations (`"some"`, `"wrong-read"`,
+ * `"wrong-write"` break them), `pageSize` pages every list and `loop` makes a cursor never end.
+ * `prompts: "arguments"` lists only prompts that need an argument.
+ */
 async function mcpAnswer(req, res, body, tools, options = {}) {
-  const server = new Server({ name: "mock-cloud-mcp", version: "1" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefs(tools) }));
+  const surface = options.surface ?? {};
+  const capabilities = { tools: {}, ...(surface.resources ? { resources: {} } : {}), ...(surface.prompts ? { prompts: {} } : {}) };
+  const server = new Server({ name: "mock-cloud-mcp", version: "1" }, { capabilities });
+  const defs = toolDefs(tools).map((t) => (surface.annotations ? annotate(t, surface.annotations) : t));
+  server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => pageOf(defs, "tools", params, surface.pageSize, surface.loop));
+  if (surface.resources) {
+    const resources = surface.resources === "empty" ? [] : [{ uri: "cloud://account/context", name: "account-context", mimeType: "application/json" }, { uri: "cloud://other", name: "other" }];
+    server.setRequestHandler(ListResourcesRequestSchema, async ({ params }) => {
+      if (surface.resources === "broken") throw new Error("resources down");
+      return pageOf(resources, "resources", params, surface.pageSize);
+    });
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async ({ params }) => pageOf([{ uriTemplate: "cloud://account/context{?organizationId}", name: "account-context-in-organization" }], "resourceTemplates", params, surface.pageSize));
+  }
+  if (surface.prompts) {
+    const needs = [{ name: "topic", required: true }];
+    const prompts = surface.prompts === "empty" ? [] : [{ name: "draft-posts", arguments: needs }, { name: "weekly-results", arguments: surface.prompts === "arguments" ? needs : [{ name: "week", required: false }] }];
+    server.setRequestHandler(ListPromptsRequestSchema, async ({ params }) => pageOf(prompts, "prompts", params, surface.pageSize));
+    server.setRequestHandler(GetPromptRequestSchema, async ({ params }) => ({ messages: surface.prompts === "silent" ? [] : [{ role: "user", content: { type: "text", text: `prompt ${params.name}` } }] }));
+  }
   const connectionsIsError = (params) => params.name === "getConnections" && options.connectionsIsError;
   const answerFor = (params) => (params.name.includes("MediaAsset") ? mediaResult(params, options) : params.name === "getConnections" ? connectionsResult(params, options) : params);
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ ...(connectionsIsError(params) ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(answerFor(params)) }] }));
@@ -209,7 +252,9 @@ async function mockOrigin(t, options = {}) {
     const challenge = options.challenge ?? `Bearer resource_metadata="${prm}"`;
     // asAppended serves only a non-standard path so the RFC 8414 origin-root fetch 404s.
     const asPath = options.asAppended ? "/.well-known/oauth-authorization-server/mcp" : `/.well-known/oauth-authorization-server${issuerPath}`;
-    const asDoc = { issuer: options.asIssuer ?? issuer, authorization_endpoint: options.authorizeAt ?? `${issuer}/oauth2/auth`, token_endpoint: `${issuer}/oauth2/token`, response_types_supported: ["code"], registration_endpoint: registration };
+    const asDoc = { issuer: options.asIssuer ?? issuer, authorization_endpoint: options.authorizeAt ?? `${issuer}/oauth2/auth`, token_endpoint: `${issuer}/oauth2/token`, response_types_supported: ["code"], registration_endpoint: registration, ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}) };
+    // The scopes the last authorize asked for: what a consent page lists, and what Hydra grants unless a test says otherwise.
+    const askedScopes = () => (state.authorize?.get("scope") ?? "").split(" ").filter(Boolean);
     // The browser landing page, as the Worker answers a navigation with no Authorization.
     const isMcpPath = url.pathname === "/" || url.pathname === "/mcp";
     if (req.method === "GET" && isMcpPath && !req.headers.authorization && /text\/html/.test(req.headers.accept ?? "") && !/application\/json|text\/event-stream/.test(req.headers.accept)) {
@@ -260,9 +305,17 @@ async function mockOrigin(t, options = {}) {
         if (options.consent === "api") {
           return redirect(302, `${state.urls.origin}/oauth/consent?consent_challenge=${url.searchParams.get("consent_challenge")}`, { "Set-Cookie": `oauth_consent_test=${CONSENT_BINDING}; Path=/api/identity/oauth/consent-requests; HttpOnly; Secure; SameSite=Strict` });
         }
-        return html(200, `<html><form method="post" action="/consent"><input type="hidden" name="consent_challenge" value="${url.searchParams.get("consent_challenge")}"><input type="checkbox" name="grant_scope" value="openid" checked><button type="submit" name="submit" value="deny">Deny</button><button type="submit" name="submit" value="accept">Allow</button></form></html>`);
+        // A Hydra-style form: one checked grant_scope box per scope the client asked for, unless a test makes it offer others.
+        return html(200, `<html><form method="post" action="/consent"><input type="hidden" name="consent_challenge" value="${url.searchParams.get("consent_challenge")}">${(options.consentOffers ?? askedScopes()).map((s) => `<input type="checkbox" name="grant_scope" value="${s}" checked>`).join("")}<button type="submit" name="submit" value="deny">Deny</button><button type="submit" name="submit" value="accept">Allow</button></form></html>`);
       case "GET /oauth/consent":
         return html(200, '<html><div id="root"></div><script src="/app.js"></script></html>');
+      case "GET /api/identity/oauth/consent-requests": {
+        // getOauthConsentRequest: the pending request with the scopes the client asked for (consentRequested overrides; "none" is a Cloud without the read).
+        state.consentReads = [...(state.consentReads ?? []), { cookie, query: url.searchParams }];
+        if (options.consent !== "api" || options.consentRequested === "none") return json(404, { error: "not found" });
+        if (!cookie.includes(`oauth_consent_test=${CONSENT_BINDING}`)) return json(401, { error: "unauthenticated" });
+        return json(200, { consentChallenge: url.searchParams.get("consentChallenge"), client: { clientId: "client-1", clientName: "smoke", verified: false }, requestedScopes: options.consentRequested ?? askedScopes() });
+      }
       case "POST /api/identity/oauth/consent-requests/accept": {
         let body;
         try {
@@ -271,6 +324,7 @@ async function mockOrigin(t, options = {}) {
           return json(400, { error: "invalid body" });
         }
         state.consentApi = { body, cookie, query: url.searchParams };
+        state.consentAccepts = (state.consentAccepts ?? 0) + 1;
         if (options.consent !== "api") return json(404, { error: "not found" });
         if (!cookie.includes(`oauth_consent_test=${CONSENT_BINDING}`)) return json(401, { error: "unauthenticated" });
         if (body.consentChallenge !== "consent-1") return json(400, { error: "bad challenge" });
@@ -289,7 +343,9 @@ async function mockOrigin(t, options = {}) {
         const wrongMint = `${state.urls.origin}/mcp`;
         if (resource === state.urls.rootResource && options.refuseRoot) return json(400, { error: "invalid_target", error_description: "root resource not trusted" });
         const access = resource === wrongMint || (options.mintForeign && resource === WRONG_AUDIENCE_RESOURCE) ? WRONG : resource === state.urls.rootResource ? ROOT_USER : USER;
-        return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: options.grantScope ?? "openid offline_access", refresh_token: REFRESH });
+        const granted = options.grantScope ?? askedScopes().join(" ");
+        state.granted = { ...state.granted, [access]: granted };
+        return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: options.omitGrantScope ? undefined : granted, refresh_token: REFRESH });
       }
       case `GET ${PRM_PATH}`:
         return json(200, { ...protectedResourceMetadata("/mcp"), resource: state.urls.resource, authorization_servers: [issuer], ...options.prm });
@@ -345,8 +401,18 @@ async function mockOrigin(t, options = {}) {
         if (body?.method === "tools/call" && body.params?.name === "createMediaAsset" && options.createNoDrive) {
           return json(404, { code: "meshery_cloud-3880", severity: "ERROR", short_description: ["No live Google Drive connection"] });
         }
+        // Cloud's step-up challenge (layer5io/meshery-cloud#6604): the needed scope first, then the scopes the token holds, sorted.
+        const token = auth.slice("Bearer ".length);
+        const held = (state.granted?.[token] ?? "").split(" ").filter(Boolean);
+        const stepUp = (needed) => json(403, { error: "insufficient_scope" }, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${[needed, ...held.filter((s) => s !== needed).sort()].join(" ")}", resource_metadata="${options.stepUpMetadata ?? (root ? prmRoot : prm)}"` });
         if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && !options.writeSucceeds && !(options.writeSucceedsFor ?? []).includes(body.params.name)) {
-          return json(403, { error: "insufficient_scope" }, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="content:write", resource_metadata="${prm}"` });
+          // Cloud names the scope its catalog gives the tool; options.challengeScope makes it name another.
+          return stepUp(options.challengeScope ?? TOOL_SCOPES[body.params.name]);
+        }
+        // enforceReadScopes: a Cloud that gates reads too refuses a minted token without the read's scope. refuseReads: tools it refuses whatever the token holds; readChallengeScope names another scope.
+        const readName = body?.method === "tools/call" && !WRITE_TOOLS.includes(body.params?.name) ? body.params.name : undefined;
+        if (readName && (options.refuseReads?.includes(readName) || (options.enforceReadScopes && token in (state.granted ?? {}) && !held.includes(TOOL_SCOPES[readName])))) {
+          return stepUp(options.readChallengeScope ?? TOOL_SCOPES[readName]);
         }
         if (req.method === "GET") return json(405, {});
         return mcpAnswer(req, res, body, options.tools ?? EXPECTED_TOOLS, options);
@@ -446,6 +512,7 @@ test("no tokens: discovery, the 401 challenge and registration pass, the signed-
     response_types: ["code"],
     token_endpoint_auth_method: "none",
     application_type: "native",
+    scope: "openid offline_access",
   });
 });
 
@@ -805,7 +872,10 @@ test("test account verified: authorization code + PKCE through login and a plain
   assert.deepStrictEqual(Object.fromEntries(login.form), { identifier: EMAIL, password: PASSWORD, method: "password", csrf_token: CSRF });
   assert.strictEqual(login.query.get("id"), "flow-1");
   assert.ok(login.cookie.includes(`csrf_token_1=${CSRF_COOKIE}`), "the flow's cookies are forwarded");
-  assert.deepStrictEqual(Object.fromEntries(mock.state.consent), { consent_challenge: "consent-1", grant_scope: "openid", submit: "accept" });
+  // A server without scopes_supported: the old two scopes, each box the page offers granted, nothing else.
+  assert.deepStrictEqual([...mock.state.consent], [["consent_challenge", "consent-1"], ["grant_scope", "openid"], ["grant_scope", "offline_access"], ["submit", "accept"]]);
+  assert.strictEqual(status["user-token-read-scopes"], "skip", out);
+  assert.match(out, /SKIP user-token-read-scopes: content:read \(getMediaAssetQuota, listContentItems\), connections:read \(getConnections\), events:read \(getEvents\) are not requested: the authorization server metadata has no scopes_supported, so those tools are called without it, as before Cloud required a read scope; requested "openid offline_access", granted "openid offline_access"/);
   const tokens = mock.state.tokens ?? [mock.state.token];
   assert.deepStrictEqual(tokens.map((tok) => tok.get("resource")), ["https://mcp.blowhorn.ai/mcp", "https://mcp.blowhorn.ai", WRONG_AUDIENCE_RESOURCE]);
   const tok = tokens[0];
@@ -968,9 +1038,29 @@ test("the contract file: two floors above the pre-U6 set, getUser and getFeature
     }
     assert.strictEqual(TOOLS_CONTRACT.operations.find((o) => o.name === name).served, false);
   }
-  // Every write tool the contract lists is a content:write tool, the media writes included, and the media reads are not.
+  // Every operation names its own scope, reads included, exactly as Cloud's catalog does: the four writes
+  // need content:write today, and each read its own area's read scope.
   assert.deepStrictEqual([...WRITE_TOOLS].sort(), ["completeMediaAsset", "createMediaAsset", "insertContentItem", "updateContentItem"]);
   for (const name of MEDIA_READ_TOOLS) assert.ok(!WRITE_TOOLS.includes(name));
+  assert.deepStrictEqual(TOOL_SCOPES, {
+    listContentItems: "content:read",
+    getContentItem: "content:read",
+    getEvents: "events:read",
+    getConnections: "connections:read",
+    listSchedules: "schedule:read",
+    getScheduleById: "schedule:read",
+    getPlatformSessions: "connections:read",
+    insertContentItem: "content:write",
+    updateContentItem: "content:write",
+    getMediaAssetQuota: "content:read",
+    listMediaAssets: "content:read",
+    getMediaAsset: "content:read",
+    createMediaAsset: "content:write",
+    completeMediaAsset: "content:write",
+    getUser: "account:read",
+    getFeaturesByOrganization: "account:read",
+  });
+  assert.deepStrictEqual(WRITE_SCOPES, ["content:write"]);
   // Fail closed: no kind, no version and no unreadable version gets a list.
   for (const [kind, version] of [["production", "garbage"], ["production", "staging-latest"], ["staging", undefined], ["staging", "latest"], ["staging", "staging-"], ["name", "6568"], ["other", "1.0.405"], [undefined, "1.0.405"]]) {
     const e = expectedToolsForCloudVersion(kind, version);
@@ -991,10 +1081,15 @@ test("the contract file rules: a served-false tool in a floor, floors out of ord
   assert.match(problems((c) => c.belowFloor.optional.push("getFeaturesByOrganization")), /belowFloor names getFeaturesByOrganization, which Cloud does not serve/);
   assert.match(problems((c) => c.floors[1].required.push("deleteEverything")), /floor media names deleteEverything, which is not an operation/);
   assert.match(problems((c) => (c.floors[1].production = "1.0.397")), /floor media production 1\.0\.397 is not above the floor before it/);
-  assert.match(problems((c) => (c.floors[1].staging = "staging-latest")), /floor media has no numeric staging version/);
+  assert.match(problems((c) => (c.floors[1].staging = "staging-latest")), /does not match schemas\/hosted-mcp-tools\.schema\.json: #\/floors\/1\/staging/);
   assert.match(problems((c) => (c.floors[1].required = c.floors[1].required.filter((n) => n !== "insertContentItem"))), /floor media drops insertContentItem/);
   assert.match(problems((c) => (c.floors[1].required = c.floors[1].required.filter((n) => n !== "getMediaAsset"))), /getMediaAsset is served but the highest floor \(media\) lists it/);
-  assert.match(problems((c) => delete c.operations.find((o) => o.name === "createMediaAsset").scope), /write operation createMediaAsset names no scope/);
+  assert.match(problems((c) => delete c.operations.find((o) => o.name === "createMediaAsset").scope), /#\/operations\/12: Instance does not have required property "scope"/);
+  assert.match(problems((c) => delete c.operations.find((o) => o.name === "getEvents").scope), /#\/operations\/2: Instance does not have required property "scope"/);
+  assert.match(problems((c) => (c.operations.find((o) => o.name === "getEvents").scope = "events:write")), /read operation getEvents names scope "events:write", not a :read scope/);
+  assert.match(problems((c) => (c.operations.find((o) => o.name === "createMediaAsset").scope = "content:read")), /write operation createMediaAsset names scope "content:read", not a :write scope/);
+  assert.match(problems((c) => (c.operations[0].summary = "a | b.")), /#\/operations\/0\/summary/);
+  assert.match(problems((c) => (c.operations[0].sideEffect = "none")), /#\/operations\/0: Property "sideEffect" does not match additional properties schema/);
   assert.match(problems((c) => c.floors[0].required.push("listContentItems")), /floor U6 lists a tool twice/);
 });
 
@@ -1145,6 +1240,143 @@ test("a media write that succeeds without content:write fails the write-scope ch
   assert.match(inBand.out, /FAIL user-token-write-scope: .*createMediaAsset returned HTTP 200 with an isError result, not a 403/);
 });
 
+test("each write is checked against its own scope: a 403 naming another scope fails, naming the tool and both scopes", async (t) => {
+  const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, challengeScope: "schedule:write" }), REFUSE_ACCOUNT);
+  assert.strictEqual(code, 1, out);
+  assert.strictEqual(status["user-token-write-scope"], "fail");
+  for (const name of WRITE_TOOLS) assert.match(out, new RegExp(`tools/call ${name} was refused for scope "schedule:write", but the contract says it needs ${scopeOf(name)}`));
+});
+
+test("a write's 403 must name this origin's metadata for the path used: Cloud's own or another path's fails, naming the tool", async (t) => {
+  for (const stepUpMetadata of ["https://cloud.blowhorn.ai/.well-known/oauth-protected-resource/mcp", "https://mcp.blowhorn.ai/.well-known/oauth-protected-resource"]) {
+    const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, stepUpMetadata }), REFUSE_ACCOUNT);
+    assert.strictEqual(code, 1, out);
+    assert.strictEqual(status["user-token-write-scope"], "fail", out);
+    for (const name of WRITE_TOOLS) {
+      assert.match(out, new RegExp(`tools/call ${name} was refused, but its challenge lacks resource_metadata="https://mcp\\.blowhorn\\.ai/\\.well-known/oauth-protected-resource/mcp"`), stepUpMetadata);
+    }
+  }
+});
+
+test("scope messages group tools by the scope each needs, and an unknown tool has no scope to guess", () => {
+  assert.strictEqual(describeWithoutScope(["insertContentItem", "updateContentItem"]), "insertContentItem, updateContentItem without content:write");
+  assert.strictEqual(describeWithoutScope(["insertContentItem", "getEvents", "updateContentItem"]), "insertContentItem, updateContentItem without content:write; getEvents without events:read");
+  assert.throws(() => scopeOf("deleteEverything"), /deleteEverything is not an operation in schemas\/hosted-mcp-tools\.json/);
+});
+
+/** scopes_supported once Cloud gates reads (layer5io/meshery-cloud#6604), and before it (production today). */
+const READ_SCOPES_CLOUD = ["openid", "offline_access", "offline", "content:read", "content:write", "schedule:read", "connections:read", "events:read", "account:read"];
+const CONTENT_ONLY_CLOUD = ["openid", "offline_access", "offline", "content:read", "content:write"];
+/** What the test account asks for against READ_SCOPES_CLOUD: the scopes of the reads the checks call, never a write scope. */
+const READ_REQUEST = "openid offline_access content:read connections:read events:read";
+const READ_CHECKS = ["user-token-media-quota", "user-token-connections-summary", "user-token-tools-call"];
+
+test("the scope plan: openid offline_access plus each called read's contract scope as far as scopes_supported lists it, and never a write scope", () => {
+  const full = scopePlan(READ_SCOPES_CLOUD);
+  assert.deepStrictEqual(full.requested, READ_REQUEST.split(" "));
+  assert.deepStrictEqual(full.unadvertised, []);
+  assert.deepStrictEqual(Object.fromEntries(full.wanted), { "content:read": ["getMediaAssetQuota", "listContentItems"], "connections:read": ["getConnections"], "events:read": ["getEvents"] });
+  for (const tool of READ_TOOLS_CALLED) assert.ok(full.requested.includes(scopeOf(tool)), `${tool}'s scope is requested`);
+  assert.ok(!full.requested.some((s) => WRITE_SCOPES.includes(s)), "no write scope is ever requested: the writes must stay refused");
+  const today = scopePlan(CONTENT_ONLY_CLOUD);
+  assert.deepStrictEqual(today.requested, [...BASE_SCOPES, "content:read"]);
+  assert.deepStrictEqual(today.unadvertised, ["connections:read", "events:read"]);
+  const none = scopePlan(undefined);
+  assert.deepStrictEqual([none.advertised, none.requested], [false, [...BASE_SCOPES]]);
+});
+
+test("read scopes advertised: the client registers with and asks for exactly the reads' scopes, consent is given for them, and every read passes on a Cloud that gates reads while the writes stay refused", async (t) => {
+  for (const consent of ["api", "form"]) {
+    const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent, scopesSupported: READ_SCOPES_CLOUD, enforceReadScopes: true });
+    const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+    assert.strictEqual(code, 0, `${consent}\n${out}`);
+    assert.strictEqual(mock.state.registered.scope, READ_REQUEST);
+    assert.match(out, new RegExp(`PASS dcr: .* scope="${READ_REQUEST}"`));
+    for (const a of mock.state.authorizes) assert.strictEqual(a.get("scope"), READ_REQUEST, "every mint asks for the same scopes the client registered with");
+    if (consent === "api") {
+      assert.ok(mock.state.consentReads.every((r) => r.query.get("consentChallenge") === "consent-1" && r.cookie.includes(`oauth_consent_test=${CONSENT_BINDING}`)), "the consent request is read with the binding cookie before the accept");
+      assert.match(out, new RegExp(`PASS user-consent: consent-request API at .* accepted: POST .* 200 for requestedScopes "${READ_REQUEST}"`));
+    } else {
+      assert.deepStrictEqual(mock.state.consent.getAll("grant_scope"), READ_REQUEST.split(" "));
+    }
+    assert.match(out, new RegExp(`PASS user-token-read-scopes: requested "${READ_REQUEST}", granted "${READ_REQUEST}": every read scope the checks need \\(content:read, connections:read, events:read\\)`));
+    for (const name of [...READ_CHECKS, "user-token-write-scope"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+    assert.match(out, /PASS user-token-tools-call: tools\/call getEvents 200/);
+  }
+});
+
+test("read scopes not advertised (production today): only the advertised content:read is requested, the rest is a named skip, and those reads are called as before", async (t) => {
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: CONTENT_ONLY_CLOUD });
+  const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(mock.state.registered.scope, "openid offline_access content:read");
+  assert.strictEqual(mock.state.authorizes[0].get("scope"), "openid offline_access content:read");
+  assert.strictEqual(status["user-token-read-scopes"], "skip", out);
+  assert.match(out, /SKIP user-token-read-scopes: connections:read \(getConnections\), events:read \(getEvents\) are not in the authorization server's scopes_supported, so those tools are called without it, as before Cloud required a read scope; requested "openid offline_access content:read", granted "openid offline_access content:read"/);
+  for (const name of [...READ_CHECKS, "user-token-write-scope"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+});
+
+test("a read refused with 403 insufficient_scope for a scope the smoke requested fails, naming the tool and the scope", async (t) => {
+  const refused = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: READ_SCOPES_CLOUD, refuseReads: ["getMediaAssetQuota", "getConnections", "getEvents"] }), REFUSE_ACCOUNT);
+  assert.strictEqual(refused.code, 1, refused.out);
+  assert.strictEqual(refused.status["user-token-read-scopes"], "pass", "the grant was right; Cloud refused anyway");
+  for (const [check, tool] of [["user-token-media-quota", "getMediaAssetQuota"], ["user-token-connections-summary", "getConnections"], ["user-token-tools-call", "getEvents"]]) {
+    assert.strictEqual(refused.status[check], "fail", `${check}\n${refused.out}`);
+    assert.match(refused.out, new RegExp(`FAIL ${check}: tools/call ${tool} was refused with 403 insufficient_scope for ${scopeOf(tool)}, which the smoke requested at registration and authorization`));
+  }
+
+  // Consent or the authorization server dropping the read scopes: the grant check fails, and so does each read Cloud then refuses.
+  const dropped = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: READ_SCOPES_CLOUD, enforceReadScopes: true, grantScope: "openid offline_access" }), REFUSE_ACCOUNT);
+  assert.strictEqual(dropped.code, 1, dropped.out);
+  assert.match(dropped.out, new RegExp(`FAIL user-token-read-scopes: requested "${READ_REQUEST}" but the token was granted "openid offline_access", which lacks content:read, connections:read, events:read`));
+  assert.match(dropped.out, /FAIL user-token-tools-call: tools\/call getEvents was refused with 403 insufficient_scope for events:read, which the smoke requested/);
+
+  // A token answer that names no granted scope cannot be checked: a skip, never a pass, and the reads still decide.
+  const unnamed = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: READ_SCOPES_CLOUD, omitGrantScope: true }), REFUSE_ACCOUNT);
+  assert.strictEqual(unnamed.code, 0, unnamed.out);
+  assert.match(unnamed.out, new RegExp(`SKIP user-token-read-scopes: requested "${READ_REQUEST}", but the token answer names no granted scope, so the grant cannot be held to the request`));
+});
+
+test("a Cloud that gates a read scope it does not advertise fails that read, naming the scope; a refusal for another scope than the contract's fails naming both", async (t) => {
+  const unadvertised = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: CONTENT_ONLY_CLOUD, enforceReadScopes: true }), REFUSE_ACCOUNT);
+  assert.strictEqual(unadvertised.code, 1, unadvertised.out);
+  assert.strictEqual(unadvertised.status["user-token-read-scopes"], "skip");
+  assert.strictEqual(unadvertised.status["user-token-media-quota"], "pass", "content:read is advertised, requested and granted");
+  assert.match(unadvertised.out, /FAIL user-token-tools-call: tools\/call getEvents was refused with 403 insufficient_scope for events:read, which the authorization server does not advertise in scopes_supported, so no client can register for it/);
+  assert.match(unadvertised.out, /FAIL user-token-connections-summary: tools\/call getConnections was refused with 403 insufficient_scope for connections:read, which the authorization server does not advertise/);
+
+  const other = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, consent: "api", scopesSupported: READ_SCOPES_CLOUD, refuseReads: ["getEvents"], readChallengeScope: "schedule:read" }), REFUSE_ACCOUNT);
+  assert.strictEqual(other.code, 1, other.out);
+  assert.match(other.out, /FAIL user-token-tools-call: tools\/call getEvents was refused with 403 insufficient_scope for scope "schedule:read", but the contract says it needs events:read/);
+
+  // A supplied token: the smoke did not choose its scopes, so the refusal says the token lacks the scope.
+  const supplied = await smoke(await production(t, { refuseReads: ["getEvents"] }), ORG);
+  assert.match(supplied.out, /FAIL mcp-token-tools-call: tools\/call getEvents was refused with 403 insufficient_scope for events:read: this token does not hold it/);
+});
+
+test("consent is given for exactly the requested scopes: a consent request or form listing another set fails and is never accepted; a Cloud without the consent read still accepts", async (t) => {
+  const wider = await smoke(await production(t, { consent: "api", scopesSupported: READ_SCOPES_CLOUD, consentRequested: [...READ_REQUEST.split(" "), "content:write"] }), ACCOUNT);
+  assert.strictEqual(wider.code, 1, wider.out);
+  assert.match(wider.out, new RegExp(`FAIL user-consent: the consent request at https://cloud\\.blowhorn\\.ai/oauth/consent lists "${READ_REQUEST} content:write", which adds content:write, which the smoke did not request; consent was not given`));
+  assert.strictEqual(wider.status["user-token"], undefined, "no token without consent");
+
+  const widerMock = await production(t, { consent: "form", scopesSupported: READ_SCOPES_CLOUD, consentOffers: [...READ_REQUEST.split(" "), "content:write"] });
+  const widerForm = await smoke(widerMock, ACCOUNT);
+  assert.strictEqual(widerForm.code, 1, widerForm.out);
+  assert.match(widerForm.out, /FAIL user-consent: the consent form at https:\/\/cloud\.blowhorn\.ai\/consent offers ".* content:write", which adds content:write, which the smoke did not request; consent was not given/);
+  assert.strictEqual(widerMock.state.consent, undefined, "the form was not submitted");
+
+  const narrower = await smoke(await production(t, { consent: "form", scopesSupported: READ_SCOPES_CLOUD, consentOffers: ["openid", "offline_access"] }), ACCOUNT);
+  assert.match(narrower.out, /FAIL user-consent: the consent form at .* offers "openid offline_access", which lacks content:read, connections:read, events:read, which the smoke requested; consent was not given/);
+
+  const noRead = await production(t, { consent: "api", scopesSupported: READ_SCOPES_CLOUD, consentRequested: "none" });
+  const accepted = await smoke(noRead, { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
+  assert.strictEqual(accepted.code, 0, accepted.out);
+  assert.match(accepted.out, /GET https:\/\/cloud\.blowhorn\.ai\/api\/identity\/oauth\/consent-requests 404 did not list the requested scopes; the accept grants what the client requested/);
+  assert.match(accepted.out, /PASS user-consent: consent-request API at .* accepted: POST .*\/accept 200\n/);
+  assert.strictEqual(accepted.status["user-token-read-scopes"], "pass", "the granted scope is still held to the request");
+});
+
 test("getMediaAssetQuota must answer driveConnections as an array: null or absent fails, a list is counted and never printed", async (t) => {
   for (const driveConnections of [null, undefined, "none"]) {
     const { code, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, driveConnections }), REFUSE_ACCOUNT);
@@ -1236,4 +1468,80 @@ test("a test-account token that is granted content:write fails and no write tool
   assert.ok(!("user-token-media-upload" in status) && !("user-token-media-create-no-drive" in status));
   assert.strictEqual(mock.state.calls.filter((c) => WRITE_TOOLS.includes(c.name)).length, 0);
   assert.strictEqual(mock.state.puts, undefined);
+});
+
+const SURFACE_CHECKS = ["mcp-token-tool-annotations", "mcp-token-resources", "mcp-token-prompts"];
+const FULL_SURFACE = { resources: true, prompts: true, annotations: "all" };
+
+test("a Cloud without resources, prompts, titles or annotations: each is a named skip, and the run passes", async (t) => {
+  const { code, status, out } = await smoke(await production(t), ORG);
+  assert.strictEqual(code, 0, out);
+  for (const name of SURFACE_CHECKS) assert.strictEqual(status[name], "skip", `${name}\n${out}`);
+  assert.match(out, /SKIP mcp-token-tool-annotations: tools\/list: no tool carries a title or annotations: this Cloud does not serve them\n/);
+  assert.strictEqual(SURFACE_CHANGE, "layer5io/meshery-cloud#6606");
+  assert.match(out, /SKIP mcp-token-resources: initialize advertises no resources capability: this Cloud does not serve resources yet \(layer5io\/meshery-cloud#6606\)/);
+  assert.match(out, /SKIP mcp-token-prompts: initialize advertises no prompts capability: this Cloud does not serve prompts yet \(layer5io\/meshery-cloud#6606\)/);
+});
+
+test("a Cloud that serves the surface: titles and annotations, every page of resources, templates and prompts, and a prompt with no required argument fetched, all pass", async (t) => {
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, surface: { ...FULL_SURFACE, pageSize: 1 } });
+  const { code, status, out } = await smoke(mock, ORG);
+  assert.strictEqual(code, 0, out);
+  for (const name of SURFACE_CHECKS) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  assert.strictEqual(status["mcp-token-tools-list"], "pass", "a paged tools/list is read to its last page, so no tool is missing");
+  assert.match(out, /PASS mcp-token-tool-annotations: tools\/list: 14 tools, each with a title and annotations; reads readOnlyHint true, writes not/);
+  assert.match(out, /PASS mcp-token-resources: resources\/list 200 uris=cloud:\/\/account\/context,cloud:\/\/other; resources\/templates\/list 200 templates=cloud:\/\/account\/context\{\?organizationId\}/);
+  assert.match(out, /PASS mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; prompts\/get weekly-results 200 messages=1/);
+});
+
+test("a served surface that is wrong fails: a missing title, a read not marked read-only, a write marked read-only, an empty or failing list, a prompt with no messages", async (t) => {
+  const run = async (surface, tools = MEDIA_TOOLS) => smoke(await production(t, { version: MEDIA.production, tools, surface }), ORG);
+  const some = await run({ annotations: "some" });
+  assert.strictEqual(some.code, 1, some.out);
+  assert.match(some.out, /FAIL mcp-token-tool-annotations: tools\/list: no title on .*getConnections.*; no annotations on /);
+  const read = await run({ annotations: "wrong-read" });
+  assert.match(read.out, /FAIL mcp-token-tool-annotations: tools\/list: readOnlyHint is not true on the reads .*getEvents/);
+  const write = await run({ annotations: "wrong-write" });
+  assert.match(write.out, /FAIL mcp-token-tool-annotations: tools\/list: readOnlyHint is true on the writes insertContentItem,updateContentItem,createMediaAsset,completeMediaAsset/);
+  const empty = await run({ resources: "empty", prompts: "empty" });
+  assert.strictEqual(empty.code, 1, empty.out);
+  assert.match(empty.out, /FAIL mcp-token-resources: resources\/list 200 uris=\(none\).*\(the resources capability is advertised but no resource is listed\)/);
+  assert.match(empty.out, /FAIL mcp-token-prompts: prompts\/list 200 prompts=\(none\) \(the prompts capability is advertised but no prompt is listed\)/);
+  const broken = await run({ resources: "broken", prompts: "silent" });
+  assert.match(broken.out, /FAIL mcp-token-resources: the resources capability is advertised but a list method failed: .*resources down/);
+  assert.match(broken.out, /FAIL mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; prompts\/get weekly-results answered no messages/);
+  const args = await run({ prompts: "arguments" });
+  assert.match(args.out, /PASS mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; every prompt needs an argument, so none is fetched/);
+});
+
+test("a tools/list cursor that never ends fails the tools-list check instead of hanging", async (t) => {
+  const { code, out } = await smoke(await production(t, { surface: { pageSize: 2, loop: true } }), ORG);
+  assert.strictEqual(code, 1, out);
+  assert.match(out, /FAIL mcp-token-tools-list: tools\/list failed: nextCursor "again" repeats/);
+});
+
+test("listAll follows nextCursor to the last page, and refuses a page without the array or past the page bound", async () => {
+  const items = Array.from({ length: 5 }, (_, i) => i);
+  const seen = [];
+  const all = await listAll(async (params) => {
+    seen.push(params?.cursor);
+    return pageOf(items, "things", params, 2);
+  }, "things");
+  assert.deepStrictEqual(all, items);
+  assert.deepStrictEqual(seen, [undefined, "2", "4"]);
+  await assert.rejects(listAll(async () => ({}), "things"), /a page has no things array/);
+  let n = 0;
+  await assert.rejects(listAll(async () => ({ things: [], nextCursor: String(n++) }), "things"), new RegExp(`more than ${MAX_LIST_PAGES} pages`));
+});
+
+test("judgeToolAnnotations: none served is a skip; once served, titles, annotations and readOnlyHint are held to the contract", () => {
+  const plain = [{ name: "getEvents" }, { name: "insertContentItem" }];
+  assert.match(judgeToolAnnotations(plain).skip, /no tool carries a title or annotations/);
+  const good = [annotate({ name: "getEvents" }, "all"), annotate({ name: "insertContentItem" }, "all"), annotate({ name: "notInTheContract" }, "all")];
+  assert.deepStrictEqual(judgeToolAnnotations(good).problems, []);
+  // A tool the contract does not name needs a title and annotations, but its hints are not judged.
+  assert.deepStrictEqual(judgeToolAnnotations([...good, { name: "extraTool", title: "Extra", annotations: { readOnlyHint: false } }]).problems, []);
+  assert.deepStrictEqual(judgeToolAnnotations([...good, { name: "getEvents2", title: " " }]).problems, ["no title on getEvents2", "no annotations on getEvents2"]);
+  assert.deepStrictEqual(judgeToolAnnotations([{ ...good[0], annotations: {} }, good[1]]).problems, ["readOnlyHint is not true on the read getEvents"]);
+  assert.deepStrictEqual(judgeToolAnnotations([good[0], { ...good[1], annotations: { readOnlyHint: true } }]).problems, ["readOnlyHint is true on the write insertContentItem"]);
 });
