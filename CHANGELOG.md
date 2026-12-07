@@ -5,6 +5,16 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+## 1.5.0
+
+- Launcher: the shared core `lib/launcher-common.js` gains additive,
+  platform-aware exports for the blowhorn-axi launcher (private repo, through
+  the submodule): `programFile`, `pathDirs`, `programCandidates`, `isProgram`,
+  `findProgramOnPath`, `installDirs`, `findInstalledProgram`,
+  `launcherLoop`/`LAUNCHER_ENV`, `passthroughProgram` and `npmCommand`. No
+  existing export changes. This repository's own bin stays as it was
+  (blowhorn-ai/blowhorn-mcp#121, refs blowhorn-ai/blowhorn#4703).
+
 - Hosted smoke: a new floor, production 1.0.412, expects 15 tools: the
   read `getChromeProfileMappings` (scope `connections:read`), which must
   take `organizationId`. The scheduled smoke had failed on production since
