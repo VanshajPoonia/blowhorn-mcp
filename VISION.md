@@ -11,12 +11,14 @@ The Worker is never an MCP server, an authorization server, a token validator or
 The upstream URL is a constant, only allow-listed headers cross the Worker, and redirects are never followed (#9, #30, #68).
 The public origin comes from a known deployment pair, never from the inbound Host, and an unknown pair fails closed (#68).
 Tenancy stays in Cloud: the organization selector reaches Cloud byte for byte, the gateway adds no identity header, and it never filters or rewrites rows (#67, #73).
+A 403 `insufficient_scope` challenge from Cloud gets the same `resource_metadata` rewrite as a 401, so a client that re-authorizes targets this origin and never Cloud's (#124).
 A wrong answer from Cloud is fixed in Cloud, and the gateway pins the contract in its smoke instead of patching the answer (#99, #101).
 The edge is permanent, and a URL that saved setups use keeps working as an alias when the public URL moves (#103, #106, #107).
 
 ## Abuse costs the caller, never Cloud
 
 Each address and each caller has a rate limit, held by a Durable Object that fails closed when its binding is missing (#17, #25, #26).
+A resource read spends the same per-caller budget as a tool call, because Cloud runs its own API route to answer it (#125).
 A refused call gets 429 with `Retry-After`, never reaches Cloud and records no activity event (#17).
 An unauthenticated GET gets the 401 challenge at the edge without a call to Cloud, and only a browser navigation with no Authorization header gets a small public landing page instead (#39, #111).
 The landing page loads no script and no outside resource, and the live smoke fails on any script except the zone's own Insights beacon (#111, #113).
@@ -26,6 +28,7 @@ Recording a tool call as an activity event never delays or fails the call, and i
 ## Contracts are data with a schema
 
 `listing/listing.json` is the single source, every manifest is generated from it, and a drift check fails on a hand edit (#1, #36, #47).
+Every operation in the hosted tool contract names its own scope, reads included, the docs' tool tables are generated from it, and the live smoke asks only for the read scopes the tools it calls need (#122, #123).
 Vendored schemas stay byte for byte, pinned by hash, and change only through their refresh target (#1, #9, #77).
 Gateway error codes are `blowhorn-mcp-NNNN` definitions in `hosted/errors/mcp.json`, valid against the vendored ErrorDefinition construct, with a matching `numericCode`, and a retired code stays as a tombstone and is never reused (#9, #17, #77, #78).
 The smoke's `tools/list` check is exact and derived from the schemas and a Cloud version floor, and it is never loosened to "at least" (#93, #97).
@@ -51,7 +54,7 @@ A desktop release that changes a vendored file redeploys the gateway, and a remo
 
 `blowhorn-mcp` is not where tools are defined or run, and it never triggers a Cloud, schemas or desktop release (#67, #87).
 The npm launcher runs on macOS only, finds a local Blowhorn by what it can serve rather than by what is installed, and fails with a clear error when nothing can (#1, #83, #90, #95).
-`lib/launcher-common.js` is a stable API shared with a private launcher, so it gains functions and never changes existing ones (#1).
+`lib/launcher-common.js` is a stable API shared with a private launcher, so it gains functions and never changes existing ones (#1, #121).
 First-party code is Apache 2.0, and vendored schemas keep their own terms (#29).
 Every commit carries a DCO sign-off (#29, MAINTAINERS.md).
 
