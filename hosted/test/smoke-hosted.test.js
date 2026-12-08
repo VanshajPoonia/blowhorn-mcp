@@ -21,7 +21,7 @@ import { LANDING_HEADERS, landingPage } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
 import { SENSITIVE_TOOLS, TOOLS_CONTRACT, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
-import { BASE_SCOPES, CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, MAX_LIST_PAGES, OPTIONAL_TOOLS, READ_TOOLS_CALLED, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, SURFACE_CHANGE, USER_AGENT, WRONG_AUDIENCE_RESOURCE, judgeToolAnnotations, listAll, run, scopePlan } from "../scripts/smoke-hosted.js";
+import { BASE_SCOPES, CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, MAX_LIST_PAGES, OPTIONAL_TOOLS, READ_TOOLS_CALLED, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, SURFACE_CHANGE, USER_AGENT, WRONG_AUDIENCE_RESOURCE, judgeToolAnnotations, listAll, planGateSkip, run, scopePlan, toolErrorDetail } from "../scripts/smoke-hosted.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "smoke-hosted.js");
 const GOOD = "mcp-user-token-0123456789abcdef";
@@ -212,7 +212,12 @@ async function mcpAnswer(req, res, body, tools, options = {}) {
   }
   const connectionsIsError = (params) => params.name === "getConnections" && options.connectionsIsError;
   const answerFor = (params) => (params.name.includes("MediaAsset") ? mediaResult(params, options) : params.name === "getConnections" ? connectionsResult(params, options) : params);
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ ...(connectionsIsError(params) ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(answerFor(params)) }] }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    // `toolError` answers that tool with a structured tool error (McpToolError): { [toolName]: structuredContent }.
+    const toolError = options.toolError?.[params.name];
+    if (toolError) return { isError: true, structuredContent: toolError, content: [{ type: "text", text: toolError.message }] };
+    return { ...(connectionsIsError(params) ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(answerFor(params)) }] };
+  });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     transport.close();
@@ -1700,4 +1705,32 @@ test("judgeToolAnnotations: none served is a skip; once served, titles, annotati
   assert.deepStrictEqual(judgeToolAnnotations([...good, stop]).problems, []);
   assert.deepStrictEqual(judgeToolAnnotations([...good, { ...stop, annotations: { readOnlyHint: false } }]).problems, ["destructiveHint is not true on the sensitive write updateOrgScheduleStop"]);
   assert.deepStrictEqual(judgeToolAnnotations([good[0], { ...good[1], annotations: { readOnlyHint: false, destructiveHint: true } }]).problems, ["destructiveHint is true on insertContentItem, which the contract does not mark sensitive"]);
+});
+
+/** The plan miss Cloud answers in an organization whose plan lacks the Blowhorn feature (layer5io/meshery-cloud#6616). */
+const PLAN_MISS = {
+  code: "plan_required",
+  httpStatus: 403,
+  errorCode: "meshery_cloud-3830",
+  message: "The organization's plan does not include Blowhorn browser automation.",
+  planRequirement: { feature: "blowhorn_browser_automation", featureTitle: "Blowhorn browser automation", currentPlans: [], eligiblePlans: ["Team", "Enterprise"], upgradeRoles: ["Organization Admin"] },
+};
+
+test("a tool error is reported by its structured code, and a plan miss on a plan-gated tool is a named skip, never on an ungated one", () => {
+  assert.strictEqual(toolErrorDetail({ isError: true, content: [] }), "isError with no structured code");
+  assert.strictEqual(toolErrorDetail({ isError: true, structuredContent: { code: "forbidden", httpStatus: 403, message: "x".repeat(300) } }), `isError code=forbidden httpStatus=403: ${"x".repeat(160)}`);
+  assert.strictEqual(planGateSkip("getMediaAssetQuota", { isError: true, structuredContent: PLAN_MISS }), "tools/call getMediaAssetQuota answered plan_required: this account's organization plan lacks Blowhorn browser automation (plans that include it: Team, Enterprise), and the contract marks getMediaAssetQuota planGated");
+  assert.strictEqual(planGateSkip("getEvents", { isError: true, structuredContent: PLAN_MISS }), undefined, "getEvents is not plan-gated, so a plan miss there is a defect");
+  assert.strictEqual(planGateSkip("getMediaAssetQuota", { isError: true, structuredContent: { code: "forbidden" } }), undefined);
+  assert.strictEqual(planGateSkip("getMediaAssetQuota", { structuredContent: PLAN_MISS }), undefined, "only an error result is a plan miss");
+});
+
+test("the media quota: a plan miss is a named skip that names the feature and plans; any other tool error fails with its code", async (t) => {
+  const miss = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, toolError: { getMediaAssetQuota: PLAN_MISS } }), REFUSE_ACCOUNT);
+  assert.strictEqual(miss.status["user-token-media-quota"], "skip", miss.out);
+  assert.match(miss.out, /SKIP user-token-media-quota: tools\/call getMediaAssetQuota answered plan_required: this account's organization plan lacks Blowhorn browser automation \(plans that include it: Team, Enterprise\), and the contract marks getMediaAssetQuota planGated; the quota and upload checks need it/);
+  assert.strictEqual(miss.code, 0, miss.out);
+  const other = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, toolError: { getMediaAssetQuota: { code: "forbidden", httpStatus: 403, message: "Not a member." } } }), REFUSE_ACCOUNT);
+  assert.strictEqual(other.code, 1, other.out);
+  assert.match(other.out, /FAIL user-token-media-quota: tools\/call getMediaAssetQuota returned isError code=forbidden httpStatus=403: Not a member\./);
 });

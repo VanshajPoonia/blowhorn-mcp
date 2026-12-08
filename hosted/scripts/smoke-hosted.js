@@ -57,7 +57,7 @@ import { DOCS_URL, LANDING_HEADERS, LOGO_SVG, REPO_URL, SITE_URL } from "../src/
 import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
-import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, SENSITIVE_TOOLS, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, PLAN_GATED_TOOLS, SENSITIVE_TOOLS, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -1222,6 +1222,33 @@ function toolPayload(result) {
   }
 }
 
+/**
+ * What a tool error result says, for a failure line: Cloud's structured `code`, `httpStatus`, `errorCode`
+ * and the first 160 characters of `message` (McpToolError), or that it carried none. Cloud's messages are
+ * written for people and carry no secret; the report redacts the run's secrets from every line anyway.
+ */
+export function toolErrorDetail(result) {
+  const e = result?.structuredContent;
+  if (!e || typeof e !== "object" || typeof e.code !== "string") return "isError with no structured code";
+  const parts = [`code=${e.code}`, Number.isInteger(e.httpStatus) && `httpStatus=${e.httpStatus}`, typeof e.errorCode === "string" && `errorCode=${e.errorCode}`].filter(Boolean);
+  const message = typeof e.message === "string" ? `: ${e.message.slice(0, 160)}` : "";
+  return `isError ${parts.join(" ")}${message}`;
+}
+
+/**
+ * The skip reason when `result` is the plan_required tool error of a tool the contract marks planGated: the
+ * account's organization is on a plan without the feature, which is Cloud's correct answer, not a defect.
+ * Undefined for any other result, so every other error still fails.
+ */
+export function planGateSkip(toolName, result) {
+  const e = result?.isError ? result.structuredContent : undefined;
+  if (e?.code !== "plan_required" || !PLAN_GATED_TOOLS.includes(toolName)) return undefined;
+  const req = e.planRequirement ?? {};
+  const feature = req.featureTitle ?? req.feature ?? "a feature it needs";
+  const plans = Array.isArray(req.eligiblePlans) && req.eligiblePlans.length ? ` (plans that include it: ${req.eligiblePlans.join(", ")})` : "";
+  return `tools/call ${toolName} answered plan_required: this account's organization plan lacks ${feature}${plans}, and the contract marks ${toolName} planGated`;
+}
+
 /** The tool's own properties filled with `fields`, flat beside the organization selector. */
 function toolInput(tool, organization, fields, probe) {
   const props = tool.inputSchema?.properties ?? {};
@@ -1253,8 +1280,13 @@ async function checkMediaQuota(ctx, label, callRead, tools) {
   }
   const args = organization && tool.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {};
   const { result, problem } = await callRead(tool.name, args);
+  const gated = problem ? undefined : planGateSkip(tool.name, result);
+  if (gated) {
+    report.skip(name, `${gated}; the quota and upload checks need it`);
+    return undefined;
+  }
   if (problem || result.isError) {
-    report.fail(name, problem ?? `tools/call ${tool.name} returned isError`);
+    report.fail(name, problem ?? `tools/call ${tool.name} returned ${toolErrorDetail(result)}`);
     return undefined;
   }
   const quota = toolPayload(result);
@@ -1276,7 +1308,7 @@ function connectionsCounts(c) {
 async function callConnections(callRead, tool, args) {
   const { result, problem } = await callRead(tool.name, args);
   if (problem) return { problem };
-  if (result.isError) return { problem: `tools/call ${tool.name} returned isError` };
+  if (result.isError) return { problem: `tools/call ${tool.name} returned ${toolErrorDetail(result)}` };
   return { page: toolPayload(result) };
 }
 
@@ -1702,7 +1734,7 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     }
     const { result, problem } = await callRead(call.name, call.arguments);
     if (problem) report.fail(`${label}-tools-call`, problem);
-    else if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned isError`);
+    else if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned ${toolErrorDetail(result)}`);
     else report.pass(`${label}-tools-call`, `tools/call ${call.name} 200`);
   } finally {
     await client.close().catch(() => {});

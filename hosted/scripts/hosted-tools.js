@@ -21,6 +21,8 @@ export const BELOW_FLOOR_OPTIONAL = freeze(TOOLS_CONTRACT.belowFloor.optional);
 export const WRITE_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.access === "write").map((o) => o.name));
 /** Writes that can end or withdraw something a person set up: Cloud must serve each with destructiveHint true, and every other tool without it. */
 export const SENSITIVE_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.sensitive).map((o) => o.name));
+/** Tools whose Cloud route needs a feature of the organization's plan: in an organization whose plan lacks it they answer the plan_required tool error. */
+export const PLAN_GATED_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.planGated).map((o) => o.name));
 /** Tool name to the OAuth scope its x-mcp annotation names, reads included. */
 export const TOOL_SCOPES = Object.freeze(Object.fromEntries(TOOLS_CONTRACT.operations.map((o) => [o.name, o.scope])));
 /** Every distinct scope a write tool needs, in contract order. */
