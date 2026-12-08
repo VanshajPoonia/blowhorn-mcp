@@ -359,7 +359,7 @@ a tool count or names a tool or scope the contract does not serve.
 
 | Path | What it is | Generated |
 |------|------------|-----------|
-| `bin/blowhorn-mcp.js` | The npm launcher | no |
+| `launcher/blowhorn-mcp.js` | The npm launcher | no |
 | `lib/launcher-common.js` | Launcher core, shared with the private repo's blowhorn-axi launcher | no |
 | `listing/listing.json` | The one source of truth for listing facts | no (source) |
 | `server.json` | MCP Registry entry | yes |

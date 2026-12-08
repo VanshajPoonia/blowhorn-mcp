@@ -6,9 +6,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const L = require("../bin/blowhorn-mcp.js");
+const L = require("../launcher/blowhorn-mcp.js");
 
-const BIN = path.join(__dirname, "..", "bin", "blowhorn-mcp.js");
+const BIN = path.join(__dirname, "..", "launcher", "blowhorn-mcp.js");
 
 function scratch() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "mcp-npm-"));
@@ -285,12 +285,12 @@ test("--launcher-version prints the package version", () => {
   assert.strictEqual(r.stdout, `${require("../package.json").version}\n`);
 });
 
-test("runs from the published tarball's layout: bin/ beside lib/launcher-common.js, lib/EngineRecord.schema.json and package.json", () => {
+test("runs from the published tarball's layout: launcher/ beside lib/launcher-common.js, lib/EngineRecord.schema.json and package.json", () => {
   const pkg = scratch();
-  for (const file of ["package.json", "bin/blowhorn-mcp.js", "lib/launcher-common.js", "lib/EngineRecord.schema.json"]) {
-    write(path.join(pkg, file), fs.readFileSync(path.join(__dirname, "..", file)), file.startsWith("bin/") ? 0o755 : 0o644);
+  for (const file of ["package.json", "launcher/blowhorn-mcp.js", "lib/launcher-common.js", "lib/EngineRecord.schema.json"]) {
+    write(path.join(pkg, file), fs.readFileSync(path.join(__dirname, "..", file)), file.startsWith("launcher/") ? 0o755 : 0o644);
   }
-  const r = spawnSync(process.execPath, [path.join(pkg, "bin", "blowhorn-mcp.js"), "--launcher-version"], { env: { PATH: NO_BLOWHORN_PATH, HOME: scratch() }, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [path.join(pkg, "launcher", "blowhorn-mcp.js"), "--launcher-version"], { env: { PATH: NO_BLOWHORN_PATH, HOME: scratch() }, encoding: "utf8" });
   assert.strictEqual(r.stderr, "");
   assert.strictEqual(r.stdout, `${require("../package.json").version}\n`);
 });

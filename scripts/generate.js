@@ -60,6 +60,10 @@ function outputs(listing, pkg) {
       repository,
       license,
       keywords: listing.keywords,
+      // The Claude plugin directory reads these two; Claude Code ignores
+      // them. Its icon is a square PNG of 512 to 2048 px, the listing logo.
+      icon: listing.logo.png,
+      privacyPolicyUrl: listing.urls.privacy,
     },
     // Claude Code expands ${VAR} environment variables in a plugin's .mcp.json.
     ".mcp.json": {
