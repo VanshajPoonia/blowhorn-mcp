@@ -89,10 +89,10 @@ say so, and never call a tool the list does not show.
   several match. `getProfileConnections` shows the accounts one profile posts
   through. Workspaces (`getWorkspaces`, `getProfilesOfWorkspace`) group
   profiles and decide who can see them.
-- **Content item.** One planned post on the queue: `profile` (a profile id)
-  and `data` (`platform`, `message_text` and what the platform needs, such as
-  `title`, `destination`, media links or `mediaAssetIds`, and `promote_on` to
-  hold it until a time). It carries a `fingerprint`; every edit sends it back
+- **Content item.** One planned post on the queue: `profile` (a profile id),
+  `data` (`platform`, `message_text` and what the platform needs, such as
+  `title`, `destination` or media links, and `promote_on` to hold it until a
+  time) and, beside `data`, `mediaAssetIds` for uploaded media. It carries a `fingerprint`; every edit sends it back
   as `expectedFingerprint`, so a stale edit is refused instead of overwriting
   someone's change. Once posted, `data.date_promoted` and
   `data.promotion_link` say when and where; the posting client and people
@@ -105,7 +105,7 @@ say so, and never call a tool the list does not show.
 - **Request.** An approval request (`listRequests`, `getRequest`) asks a
   person to decide about one subject, for kind `content_item_approval` the
   item `subjectId` names. Its `status` is `pending`, `approved`, `denied` or
-  `superseded` (closed by an edit before a decision). Only a person decides.
+  `superseded` (closed by a content edit or a delete before a decision). Only a person decides.
 - **Schedule.** One action (`post`, `comment`, `follow`, `analytics`,
   `report` and more) that a signed-in Blowhorn desktop app of the
   organization runs when it is due: once (`runAt`) or on a `recurrence`, for
@@ -116,7 +116,10 @@ say so, and never call a tool the list does not show.
 - **Run record.** One row per action run (or scheduler tick) that a computer
   recorded: command, profile, platform, status, counts and error
   (`listRuns`). `getEvents` is the activity log. `getActivityResult` joins
-  one content item to the run that delivered it and its results.
+  one content item to the run that delivered it and its results. Run records,
+  results and the ledger readings below come with the Blowhorn Cloud release
+  the tables above name; until the client lists those tools, read
+  `getEvents` and `getScheduleById` instead.
 - **Ledger reading.** Analytics are readings taken from platform exports
   (LinkedIn pages today), each dated by `readingDate`. A later export adds a
   new reading; it never edits an old one. A post's current figures are its
@@ -214,8 +217,9 @@ it.
    a token: sign-in happens in the client's OAuth flow. If a profile needs to
    sign in again, say so and leave it to the person. When the plan has
    publish approval, an AI app also cannot create or re-arm a live
-   engagement schedule (`follow`, `invite`, `connect`, `accept`, a comment or
-   an amplify); offer a dry run, or ask the person to create it in the app.
+   engagement schedule (`follow`, `invite`, `connect`, `accept`, a `comment`
+   with `args.message`, or a `post` with `args.amplify`); offer a dry run, or
+   ask the person to create it in the app.
 
 ## Errors and recovery
 
@@ -228,8 +232,8 @@ read `message` and `remedy`. Never retry in a loop.
   that include it (`eligiblePlans`), who can change the plan
   (`upgradeRoles`, for example an organization admin) and where
   (`upgradeUrl`). Without it, say the plan lacks this and an organization
-  admin can change it. `getEntitlementSummary` shows what the plan allows.
-  Do not retry until the plan changes.
+  admin can change it. Where the client lists `getEntitlementSummary`, it
+  shows what the plan allows. Do not retry until the plan changes.
 - **`insufficient_scope`**: the client was not granted the scope this tool
   needs (`scope` names it). Ask the person to reconnect or re-authorize the
   client and approve that scope; never work around it with another tool.

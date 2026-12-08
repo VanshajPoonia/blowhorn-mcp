@@ -1666,6 +1666,7 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     else report.pass(`${label}-tools-list`, `${detail} (${picked})`);
     if (catalogOnly) return;
     // The contract recorded this floor as the next release, and production has reached it: the docs still call its tools arriving.
+    // After the catalog-only return on purpose: the root path checks only the catalog, so the /mcp run reports this once per token.
     if (expected.released === false) report.fail(`${label}-floor-released`, `${cloud} has reached the ${set} floor, which hosted/schemas/hosted-mcp-tools.json still marks released: false, so the docs call its tools arriving with the next release: drop "released" from that floor, run make generate and commit`);
 
     checkToolAnnotations(ctx, label, tools, at);

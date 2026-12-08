@@ -19,7 +19,7 @@ import { CallToolRequestSchema, GetPromptRequestSchema, ListPromptsRequestSchema
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { LANDING_HEADERS, landingPage } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
-import { SENSITIVE_TOOLS, TOOLS_CONTRACT, TOOL_SCOPES, UNRELEASED_FLOOR, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "../scripts/hosted-tools.js";
+import { SENSITIVE_TOOLS, TOOLS_CONTRACT, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
 import { BASE_SCOPES, CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, MAX_LIST_PAGES, OPTIONAL_TOOLS, READ_TOOLS_CALLED, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, SURFACE_CHANGE, USER_AGENT, WRONG_AUDIENCE_RESOURCE, judgeToolAnnotations, listAll, run, scopePlan } from "../scripts/smoke-hosted.js";
 
@@ -1072,7 +1072,6 @@ test("the contract file: six floors above the pre-U6 set, the highest unreleased
   assert.strictEqual(results.floor, "results");
   // The next release carries the results floor: production has not reached it, so it is unreleased, and the only such floor.
   assert.strictEqual(results.released, false);
-  assert.strictEqual(UNRELEASED_FLOOR?.name, "results");
   assert.deepStrictEqual(TOOLS_CONTRACT.floors.filter((f) => f.released === false).map((f) => f.name), ["results"]);
   // Production orders its builds: 1.0.397 to 1.0.404 are the nine, 1.0.405 to 1.0.411 the fourteen, 1.0.412 to 1.0.414 the fifteen,
   // 1.0.415 the 23, 1.0.416 and 1.0.417 (production on 2026-12-08) the 37, and 1.0.418 on the 45.

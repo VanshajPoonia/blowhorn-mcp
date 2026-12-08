@@ -106,8 +106,5 @@ export function floorVersionRequiring(tool) {
 /** The name of the newest floor: the set a current build serves. */
 export const NEWEST_FLOOR = TOOLS_CONTRACT.floors.at(-1)?.name ?? null;
 
-/** The floor the next Cloud release carries (`released: false`), or null when every recorded floor is live in production. */
-export const UNRELEASED_FLOOR = TOOLS_CONTRACT.floors.at(-1)?.released === false ? TOOLS_CONTRACT.floors.at(-1) : null;
-
 /** Reads that act in one organization: Cloud must list each with `organizationId`, as it lists the writes. */
 export const ORGANIZATION_SCOPED_READS = freeze(["getPlatformSessions", "getChromeProfileMappings"]);
