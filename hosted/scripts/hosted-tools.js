@@ -19,6 +19,8 @@ export const BELOW_FLOOR_REQUIRED = freeze(TOOLS_CONTRACT.belowFloor.required);
 export const BELOW_FLOOR_OPTIONAL = freeze(TOOLS_CONTRACT.belowFloor.optional);
 /** Tools that write (a content item saved for the person's schedule, or a file upload); each needs its own `scope`. */
 export const WRITE_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.access === "write").map((o) => o.name));
+/** Writes that can end or withdraw something a person set up: Cloud must serve each with destructiveHint true, and every other tool without it. */
+export const SENSITIVE_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.sensitive).map((o) => o.name));
 /** Tool name to the OAuth scope its x-mcp annotation names, reads included. */
 export const TOOL_SCOPES = Object.freeze(Object.fromEntries(TOOLS_CONTRACT.operations.map((o) => [o.name, o.scope])));
 /** Every distinct scope a write tool needs, in contract order. */
@@ -66,7 +68,9 @@ const isExactly = (set, names) => set.required.every((n) => names.has(n)) && [..
  * There is no loose default: an unreadable version is an error, never one of the lists.
  *
  * Production orders its builds, so the version picks the set: the highest floor it meets
- * (`chosenBy` "version").
+ * (`chosenBy` "version"). `released` is false when that floor still says `released: false`: production
+ * has reached the version the contract recorded as the next release, so the contract and the docs
+ * built from it are behind production (the caller fails on it).
  *
  * Staging does not. Its version is staging-<label>, the pull request the build previews, a release
  * name or "latest", and a label says nothing about which code the build holds. So `listed`, the
@@ -82,7 +86,7 @@ export function expectedToolsForCloudVersion(kind, versionRaw, listed = []) {
     if (!live) return { error: `Cloud production version ${JSON.stringify(versionRaw ?? null)} is not a production version (X.Y.Z or production-vX.Y.Z)` };
     const met = TOOLS_CONTRACT.floors.filter((f) => compareCloudVersion(live, parseProductionVersion(f.production)) >= 0).at(-1);
     const set = met ?? TOOLS_CONTRACT.belowFloor;
-    return { required: freeze(set.required), optional: freeze(set.optional), floor: met?.name ?? null, version, chosenBy: "version" };
+    return { required: freeze(set.required), optional: freeze(set.optional), floor: met?.name ?? null, version, chosenBy: "version", released: met?.released !== false };
   }
   if (kind === "staging") {
     if (stagingBuildLabel(versionRaw) === null) return { error: `Cloud staging version ${JSON.stringify(versionRaw ?? null)} is not a staging version (staging-<label>)` };
@@ -101,6 +105,9 @@ export function floorVersionRequiring(tool) {
 
 /** The name of the newest floor: the set a current build serves. */
 export const NEWEST_FLOOR = TOOLS_CONTRACT.floors.at(-1)?.name ?? null;
+
+/** The floor the next Cloud release carries (`released: false`), or null when every recorded floor is live in production. */
+export const UNRELEASED_FLOOR = TOOLS_CONTRACT.floors.at(-1)?.released === false ? TOOLS_CONTRACT.floors.at(-1) : null;
 
 /** Reads that act in one organization: Cloud must list each with `organizationId`, as it lists the writes. */
 export const ORGANIZATION_SCOPED_READS = freeze(["getPlatformSessions", "getChromeProfileMappings"]);

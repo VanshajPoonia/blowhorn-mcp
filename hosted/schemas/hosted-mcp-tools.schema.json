@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/blowhorn-ai/blowhorn-mcp/hosted/schemas/hosted-mcp-tools.schema.json",
   "title": "Hosted MCP tool contract",
-  "description": "The shape of hosted-mcp-tools.json: every tool Cloud's /mcp lists, per Cloud version. scripts/tools-contract.js checks this shape first, then the rules a schema cannot say (a tool in a floor is a served operation, floors rise and never drop a tool, a scope's suffix matches the access). scripts/generate.js renders the tool tables and counts in README.md, llms-install.md, skills/blowhorn/SKILL.md and hosted/README.md from it.",
+  "description": "The shape of hosted-mcp-tools.json: every tool Cloud's /mcp lists, per Cloud version. scripts/tools-contract.js checks this shape first, then the rules a schema cannot say (a tool in a floor is a served operation, floors rise and never drop a tool, a scope's suffix matches the access, a read is never sensitive, only the highest floor may be unreleased). scripts/generate.js renders the tool tables and counts in README.md, llms-install.md, skills/blowhorn/SKILL.md and hosted/README.md from it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["operations", "belowFloor", "floors"],
@@ -35,7 +35,7 @@
     "operation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "access", "scope", "served", "summary"],
+      "required": ["name", "access", "scope", "served", "sensitive", "planGated", "summary"],
       "properties": {
         "name": { "$ref": "#/$defs/toolName" },
         "access": {
@@ -49,6 +49,14 @@
         },
         "served": {
           "description": "Whether Cloud lists the tool. false is contract-only: in no floor.",
+          "type": "boolean"
+        },
+        "sensitive": {
+          "description": "The operation's x-mcp destructive hint, which Cloud serves as the tool's MCP destructiveHint: true for a write whose call can end or withdraw something a person set up (a retraction, a cancellation, a stop). A connector directory classes it as a sensitive write. A read is never sensitive. The smoke holds Cloud's destructiveHint to it.",
+          "type": "boolean"
+        },
+        "planGated": {
+          "description": "Whether Cloud's route needs a feature of the organization's plan: in an organization whose plan lacks it the call answers the plan_required tool error (with planRequirement when Cloud names the plans that include it). Cloud docs/reference/hosted-mcp-oauth.md, the Plan gate column.",
           "type": "boolean"
         },
         "summary": {
@@ -76,6 +84,10 @@
       "properties": {
         "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*$" },
         "production": { "description": "The first production Cloud version (X.Y.Z) that lists this set. Floors record production only: a staging version is staging-<label>, the pull request a build previews, a release name or latest, and a label orders no builds.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "released": {
+          "description": "false on the highest floor only, while production Cloud has not reached `production` yet: the next Cloud release carries the set (Cloud master and staging may serve it already). The docs list its new tools as arriving with that release, not as available, and the production smoke fails once production reaches the version until this field is dropped. Absent means released.",
+          "const": false
+        },
         "required": { "type": "array", "items": { "$ref": "#/$defs/toolName" } },
         "optional": { "type": "array", "items": { "$ref": "#/$defs/toolName" } }
       }

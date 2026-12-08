@@ -57,7 +57,7 @@ import { DOCS_URL, LANDING_HEADERS, LOGO_SVG, REPO_URL, SITE_URL } from "../src/
 import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
-import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, SENSITIVE_TOOLS, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -1491,7 +1491,8 @@ export async function listAll(page, key) {
  * Tool titles and annotations, judged once Cloud serves them: `{ skip }` when no tool carries a title
  * or annotations (Cloud has served both since early 2026-11, so a skip means a Cloud that dropped them), else `{ problems, detail }`. Once served, every tool
  * must carry a non-empty `title` and an `annotations` object, a read in the tool contract must say
- * `readOnlyHint: true`, and a write must not. A tool the contract does not name is the tools-list
+ * `readOnlyHint: true`, and a write must not, and `destructiveHint: true` must be on exactly the
+ * contract's sensitive writes. A tool the contract does not name is the tools-list
  * check's to report, so only its title and annotations are required here.
  */
 export function judgeToolAnnotations(tools) {
@@ -1506,13 +1507,18 @@ export function judgeToolAnnotations(tools) {
   const known = (t) => TOOL_SCOPES[t.name] !== undefined && hasAnnotations(t);
   const readNotMarked = names((t) => known(t) && !WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint !== true);
   const writeMarkedRead = names((t) => known(t) && WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint === true);
+  const sensitiveNotMarked = names((t) => known(t) && SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint !== true);
+  const otherMarked = names((t) => known(t) && !SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint === true);
+  const plural = (list) => (list.length === 1 ? "" : "s");
   const problems = [
     noTitle.length && `no title on ${noTitle.join(",")}`,
     noAnnotations.length && `no annotations on ${noAnnotations.join(",")}`,
-    readNotMarked.length && `readOnlyHint is not true on the read${readNotMarked.length === 1 ? "" : "s"} ${readNotMarked.join(",")}`,
-    writeMarkedRead.length && `readOnlyHint is true on the write${writeMarkedRead.length === 1 ? "" : "s"} ${writeMarkedRead.join(",")}`,
+    readNotMarked.length && `readOnlyHint is not true on the read${plural(readNotMarked)} ${readNotMarked.join(",")}`,
+    writeMarkedRead.length && `readOnlyHint is true on the write${plural(writeMarkedRead)} ${writeMarkedRead.join(",")}`,
+    sensitiveNotMarked.length && `destructiveHint is not true on the sensitive write${plural(sensitiveNotMarked)} ${sensitiveNotMarked.join(",")}`,
+    otherMarked.length && `destructiveHint is true on ${otherMarked.join(",")}, which the contract does not mark sensitive`,
   ].filter(Boolean);
-  return { problems, detail: `${tools.length} tools, each with a title and annotations; reads readOnlyHint true, writes not` };
+  return { problems, detail: `${tools.length} tools, each with a title and annotations; reads readOnlyHint true, writes not; destructiveHint true exactly on the sensitive writes` };
 }
 
 /** `${label}-tool-annotations`: judgeToolAnnotations on the tools/list answer. */
@@ -1659,6 +1665,8 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; ${picked})`);
     else report.pass(`${label}-tools-list`, `${detail} (${picked})`);
     if (catalogOnly) return;
+    // The contract recorded this floor as the next release, and production has reached it: the docs still call its tools arriving.
+    if (expected.released === false) report.fail(`${label}-floor-released`, `${cloud} has reached the ${set} floor, which hosted/schemas/hosted-mcp-tools.json still marks released: false, so the docs call its tools arriving with the next release: drop "released" from that floor, run make generate and commit`);
 
     checkToolAnnotations(ctx, label, tools, at);
     await checkResourcesAndPrompts(ctx, label, client, at);

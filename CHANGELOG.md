@@ -11,6 +11,29 @@ launcher's, which every listing file follows.
   `blowhorn-mcp`. `.claude-plugin/plugin.json` gains `icon` (the listing
   logo) and `privacyPolicyUrl` (the listing's privacy URL), and
   `claude plugin validate .` now reports nothing.
+- Hosted tool contract catches up with Cloud: `hosted/schemas/hosted-mcp-tools.json`
+  records every tool Cloud's catalog serves, each with its scope, a
+  `sensitive` flag (its destructive hint) and a `planGated` flag, and two
+  floors production already serves (`schedule-controls` at 1.0.415,
+  `profiles-approvals` at 1.0.416). The hosted smoke had failed on both
+  production and staging since 1.0.415 because the contract stopped at the
+  15 tools of 1.0.412. A new `results` floor at 1.0.418 is marked
+  `released: false` (schema and `scripts/tools-contract.js` rule: only the
+  highest floor may be): staging and Cloud master serve it, production does
+  not yet, so the production smoke keeps checking what production serves, the
+  docs list its tools as arriving with the next Blowhorn Cloud release, and
+  `*-floor-released` fails once production reaches it until the field is
+  dropped. The smoke also holds `destructiveHint` to `sensitive`.
+- Docs: the generated tool tables gain Access (Read, Write, Sensitive write)
+  and Plan-gated columns and a table of the tools the next release adds. The
+  Blowhorn skill is rewritten with workflows (draft and queue posts, schedule
+  work, check approvals, read results, upload media), a data-model primer,
+  safety tiers (what an AI app can never do) and recovery for each tool error
+  code (`plan_required` with `planRequirement`, `insufficient_scope`,
+  `organization_selection_required`, `cap_reached`, `rate_limited`). The
+  README, llms-install, listing copy, `hosted/README.md` and the Tool
+  contract section of MAINTAINERS.md follow, and stale claims go: read
+  scopes are enforced, and the server offers resources and prompts.
 
 ## 1.5.0
 

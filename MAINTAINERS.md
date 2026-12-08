@@ -191,27 +191,28 @@ here, bump that submodule there and run blowhorn-axi's tests. Keep
 ## Tool contract
 
 `hosted/schemas/hosted-mcp-tools.json` is the one place that says which
-tools the hosted server lists and whether each is a Read, a Write or a
-Sensitive write. When Cloud adds or changes a tool, update that file first
-(its `access`, `scope`, `sensitive`, `summary`, `inputs`, `returns` and, on a
-write, `sideEffect`, and the floor that lists it), then every document that
-lists the tools or counts them:
+tools the hosted server lists, from which Cloud version, and for each its
+access (Read, Write, or Sensitive write when `sensitive`), scope, plan gate
+(`planGated`) and summary. When Cloud adds or changes a tool, update that
+file first from Cloud's `server/mcp/catalog.json` and the Plan gate column of
+Cloud's `docs/reference/hosted-mcp-oauth.md`, add or extend its floor (with
+`released: false` while the tool is merged in Cloud but not in a production
+release; see [Tool floors](hosted/README.md#tool-floors)), then run
+`make generate`. That rewrites every tool table and count: the summary and
+Tools table in `README.md`, the summary in `llms-install.md`, the table in
+`skills/blowhorn/SKILL.md` and the floors table in `hosted/README.md`.
 
-- `README.md`: the intro, the two tables and the counts in
-  [Tools](README.md#tools), the counts in the Cursor and Arcade entries, and
-  the media tool sentence in Upload images and video.
-- `llms-install.md`: the list in "Restart and sign in".
-- `skills/blowhorn/SKILL.md`: the count sentence and the tool table.
-- `hosted/README.md`: the counts and the Write list in Tool classification,
-  and the floors in the `mcp-token-*` row of Post-release smoke.
-
-`make check` holds all but the last of these to the file
-(`test/tools-doc.test.js` names the tool, the document and what differs) and
-the file to its own rules (`make hosted-check`), and the hosted smoke holds
-the live `tools/list` names and annotations to the file. The public docs
-site's reference and how-to pages live in another repository and are not
-held from here: change them in the same piece of work. See
-[Tool classification](hosted/README.md#tool-classification).
+Then read the hand-written copy around those regions, the skill's workflows
+and error recovery included, and `listing/listing.json`'s
+`longDescription`, and change what the new tool makes untrue. `make check`
+fails when that copy states a tool count or names a tool or scope the
+contract does not list, and `make hosted-check` holds the file to its own
+rules. The hosted smoke holds the live `tools/list` names and annotations to
+the file, and fails (`*-floor-released`) when production reaches a floor
+still marked `released: false`: drop the field, run `make generate` and
+commit. The public docs site's reference and how-to pages live in another
+repository and are not held from here: change them in the same piece of
+work.
 
 ## Vendored schemas
 

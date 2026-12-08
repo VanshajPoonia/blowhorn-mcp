@@ -19,7 +19,7 @@ import { CallToolRequestSchema, GetPromptRequestSchema, ListPromptsRequestSchema
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { LANDING_HEADERS, landingPage } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
-import { TOOLS_CONTRACT, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "../scripts/hosted-tools.js";
+import { SENSITIVE_TOOLS, TOOLS_CONTRACT, TOOL_SCOPES, UNRELEASED_FLOOR, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
 import { BASE_SCOPES, CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, MAX_LIST_PAGES, OPTIONAL_TOOLS, READ_TOOLS_CALLED, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, SURFACE_CHANGE, USER_AGENT, WRONG_AUDIENCE_RESOURCE, judgeToolAnnotations, listAll, run, scopePlan } from "../scripts/smoke-hosted.js";
 
@@ -64,6 +64,22 @@ const MEDIA = { production: "production-v1.0.405", staging: "staging-6568" };
 const PRE_CHROME = { production: "production-v1.0.411" };
 const CHROME = { production: "production-v1.0.412" };
 const CHROME_TOOLS = [...U6_TOOLS.slice(0, U6_TOOLS.indexOf("getPlatformSessions") + 1), "getChromeProfileMappings", ...U6_TOOLS.slice(U6_TOOLS.indexOf("getPlatformSessions") + 1), ...MEDIA_READ_TOOLS, ...MEDIA_WRITE_TOOLS];
+/** The write tools of the media floor: the content and media writes, all needing content:write. */
+const MEDIA_FLOOR_WRITES = ["insertContentItem", "updateContentItem", "createMediaAsset", "completeMediaAsset"];
+/** Production 1.0.415 added the content merge and retract and the schedule writes and controls. */
+const SCHEDULE_ADDED = ["updateContentItemFields", "retractContentItem", "createSchedule", "updateSchedule", "getOrgSchedulePause", "getOrgScheduleStop", "updateOrgSchedulePause", "updateOrgScheduleStop"];
+const SCHEDULE = { production: "production-v1.0.415" };
+const SCHEDULE_TOOLS = [...CHROME_TOOLS, ...SCHEDULE_ADDED];
+/** Production 1.0.416 added the identity, profile, workspace, desktop, mention alias and approval request reads. */
+const PROFILES_ADDED = ["getMentionAliases", "listRequests", "getRequest", "getProfiles", "getProfileById", "getProfileConnections", "getProfileConnectionMappings", "getWorkspaces", "getWorkspaceById", "getProfilesOfWorkspace", "getDesktopConnectionsOfOrganization", "getUser", "getOrgs", "getFeaturesByOrganization"];
+const PROFILES = { production: "production-v1.0.416" };
+const PROFILES_TOOLS = [...SCHEDULE_TOOLS, ...PROFILES_ADDED];
+/** Cloud master after layer5io/meshery-cloud#6616 and staging-6621 add the results reads; production 1.0.417 does not have them. */
+const RESULTS_ADDED = ["getActivityResult", "listActivityMetrics", "listContentMetrics", "listFollowerMetrics", "listFollowerHistory", "listFollowerDemographics", "listRuns", "getEntitlementSummary"];
+const RESULTS = { production: "production-v1.0.418", staging: "staging-6621" };
+const RESULTS_TOOLS = [...PROFILES_TOOLS, ...RESULTS_ADDED];
+/** The writes that can end or withdraw something a person set up, as Cloud's catalog marks them destructive. */
+const SENSITIVE = ["retractContentItem", "updateSchedule", "updateOrgScheduleStop"];
 /** The staging build of 2026-12-05: the preview of an older pull request, carrying newer code that served the fifteen. */
 const STAGING_PREVIEW = "staging-6477";
 /** Labels staging has reported; none says which tools a build serves. */
@@ -162,14 +178,16 @@ function annotate(tool, annotations) {
   const write = WRITE_TOOLS.includes(tool.name);
   if (annotations === "some" && tool.name !== EXPECTED_TOOLS[0]) return tool;
   const readOnlyHint = annotations === "wrong-read" && !write ? false : annotations === "wrong-write" && write ? true : !write;
-  return { ...tool, title: `Title of ${tool.name}`, annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false } };
+  const sensitive = SENSITIVE_TOOLS.includes(tool.name);
+  const destructiveHint = annotations === "wrong-destructive" ? !sensitive : sensitive;
+  return { ...tool, title: `Title of ${tool.name}`, annotations: { readOnlyHint, destructiveHint, openWorldHint: false } };
 }
 
 /**
  * Cloud's MCP answer. `options.surface` serves more of the protocol: `resources` and `prompts`
  * (layer5io/meshery-cloud#6606) advertise and answer those capabilities (`"empty"` lists none, `"broken"`
  * fails the list), `annotations` gives every tool a title and annotations (`"some"`, `"wrong-read"`,
- * `"wrong-write"` break them), `pageSize` pages every list and `loop` makes a cursor never end.
+ * `"wrong-write"`, `"wrong-destructive"` break them), `pageSize` pages every list and `loop` makes a cursor never end.
  * `prompts: "arguments"` lists only prompts that need an argument.
  */
 async function mcpAnswer(req, res, body, tools, options = {}) {
@@ -1024,7 +1042,7 @@ test("production Cloud does not use the staging password when the production pas
 
 const SIGNED_IN = { BLOWHORN_MCP_TOKEN: GOOD };
 
-test("the contract file: three floors above the pre-U6 set, getUser and getFeaturesByOrganization recorded as not yet served and never required", () => {
+test("the contract file: six floors above the pre-U6 set, the highest unreleased, and every operation served with its own scope", () => {
   const u6 = expectedToolsForCloudVersion("production", U6.production);
   assert.deepStrictEqual([...u6.required].sort(), [...U6_TOOLS].sort());
   assert.deepStrictEqual(u6.optional, []);
@@ -1039,17 +1057,37 @@ test("the contract file: three floors above the pre-U6 set, getUser and getFeatu
   assert.deepStrictEqual(chrome.optional, []);
   assert.strictEqual(chrome.floor, "chrome-profile-mappings");
   assert.strictEqual(chrome.chosenBy, "version");
-  // Production orders its builds: 1.0.397 to 1.0.404 are the nine, 1.0.405 to 1.0.411 the fourteen, 1.0.412 on the fifteen.
+  const schedule = expectedToolsForCloudVersion("production", SCHEDULE.production);
+  assert.deepStrictEqual([...schedule.required].sort(), [...SCHEDULE_TOOLS].sort());
+  assert.strictEqual(schedule.required.length, 23);
+  assert.strictEqual(schedule.floor, "schedule-controls");
+  const profiles = expectedToolsForCloudVersion("production", PROFILES.production);
+  assert.deepStrictEqual([...profiles.required].sort(), [...PROFILES_TOOLS].sort());
+  assert.strictEqual(profiles.required.length, 37);
+  assert.strictEqual(profiles.floor, "profiles-approvals");
+  assert.strictEqual(profiles.released, true);
+  const results = expectedToolsForCloudVersion("production", RESULTS.production);
+  assert.deepStrictEqual([...results.required].sort(), [...RESULTS_TOOLS].sort());
+  assert.strictEqual(results.required.length, 45);
+  assert.strictEqual(results.floor, "results");
+  // The next release carries the results floor: production has not reached it, so it is unreleased, and the only such floor.
+  assert.strictEqual(results.released, false);
+  assert.strictEqual(UNRELEASED_FLOOR?.name, "results");
+  assert.deepStrictEqual(TOOLS_CONTRACT.floors.filter((f) => f.released === false).map((f) => f.name), ["results"]);
+  // Production orders its builds: 1.0.397 to 1.0.404 are the nine, 1.0.405 to 1.0.411 the fourteen, 1.0.412 to 1.0.414 the fifteen,
+  // 1.0.415 the 23, 1.0.416 and 1.0.417 (production on 2026-12-08) the 37, and 1.0.418 on the 45.
   for (const v of ["1.0.397", "production-v1.0.400", PRE_MEDIA.production]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, u6.required, v);
   for (const v of ["1.0.405", "production-v1.0.408", PRE_CHROME.production]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, media.required, v);
-  for (const v of ["1.0.412", "production-v1.0.414", "production-v1.1.0", "production-v2.0.0"]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, chrome.required, v);
+  for (const v of ["1.0.412", "production-v1.0.414"]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, chrome.required, v);
+  for (const v of ["1.0.416", "production-v1.0.417"]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, profiles.required, v);
+  for (const v of ["1.0.418", "production-v1.1.0", "production-v2.0.0"]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, results.required, v);
   const below = expectedToolsForCloudVersion("production", PRE_U6.production);
   assert.strictEqual(below.floor, null);
   assert.deepStrictEqual([...below.required].sort(), [...EXPECTED_TOOLS].sort());
   assert.deepStrictEqual([...below.optional], [...OPTIONAL_TOOLS]);
-  // Staging's label orders nothing, so the list picks the set: any label gets the set its list equals.
+  // Staging's label orders nothing, so the list picks the set: any label gets the set its list equals, the unreleased one included.
   for (const label of STAGING_LABELS) {
-    for (const [tools, floor] of [[CHROME_TOOLS, "chrome-profile-mappings"], [MEDIA_TOOLS, "media"], [U6_TOOLS, "U6"], [EXPECTED_TOOLS, null], [[...EXPECTED_TOOLS, ...OPTIONAL_TOOLS], null]]) {
+    for (const [tools, floor] of [[RESULTS_TOOLS, "results"], [PROFILES_TOOLS, "profiles-approvals"], [SCHEDULE_TOOLS, "schedule-controls"], [CHROME_TOOLS, "chrome-profile-mappings"], [MEDIA_TOOLS, "media"], [U6_TOOLS, "U6"], [EXPECTED_TOOLS, null], [[...EXPECTED_TOOLS, ...OPTIONAL_TOOLS], null]]) {
       const e = expectedToolsForCloudVersion("staging", label, [...tools].reverse());
       assert.strictEqual(e.chosenBy, "list", label);
       assert.strictEqual(e.matched, true, `${label} ${tools.length}`);
@@ -1058,43 +1096,30 @@ test("the contract file: three floors above the pre-U6 set, getUser and getFeatu
     // A list that is no recorded set is compared with the newest, and is not a match.
     const none = expectedToolsForCloudVersion("staging", label, [...U6_TOOLS, "getMediaAsset"]);
     assert.strictEqual(none.matched, false, label);
-    assert.strictEqual(none.floor, "chrome-profile-mappings", label);
+    assert.strictEqual(none.floor, "results", label);
   }
-  // Production never picks by the list: a 1.0.411 build that lists the fifteen still expects the fourteen.
+  // Production never picks by the list: a 1.0.411 build that lists the fifteen still expects the fourteen,
+  // and production 1.0.417 that lists the 45 still expects the 37.
   assert.deepStrictEqual(expectedToolsForCloudVersion("production", PRE_CHROME.production, CHROME_TOOLS).required, media.required);
+  assert.deepStrictEqual(expectedToolsForCloudVersion("production", "production-v1.0.417", RESULTS_TOOLS).required, profiles.required);
   assert.strictEqual(floorVersionRequiring("insertContentItem"), "1.0.397");
   assert.strictEqual(floorVersionRequiring("getChromeProfileMappings"), "1.0.412");
-  for (const name of ["getUser", "getFeaturesByOrganization"]) {
-    for (const v of [PRE_U6.production, U6.production, MEDIA.production, CHROME.production]) {
-      const e = expectedToolsForCloudVersion("production", v);
-      assert.ok(![...e.required, ...e.optional].includes(name), `${name} is not required at ${v}`);
-    }
-    assert.strictEqual(TOOLS_CONTRACT.operations.find((o) => o.name === name).served, false);
-  }
-  // Every operation names its own scope, reads included, exactly as Cloud's catalog does: the four writes
-  // need content:write today, and each read its own area's read scope.
-  assert.deepStrictEqual([...WRITE_TOOLS].sort(), ["completeMediaAsset", "createMediaAsset", "insertContentItem", "updateContentItem"]);
+  assert.strictEqual(floorVersionRequiring("createSchedule"), "1.0.415");
+  assert.strictEqual(floorVersionRequiring("getUser"), "1.0.416");
+  assert.strictEqual(floorVersionRequiring("listRuns"), "1.0.418");
+  // Every operation is served, and each is in the highest floor.
+  assert.deepStrictEqual(TOOLS_CONTRACT.operations.filter((o) => !o.served).map((o) => o.name), []);
+  assert.deepStrictEqual(TOOLS_CONTRACT.operations.map((o) => o.name).sort(), [...RESULTS_TOOLS].sort());
+  // Every operation names its own scope, reads included, exactly as Cloud's catalog does: the writes need
+  // content:write, schedule:write or controls:write, and each read its own area's read scope.
+  assert.deepStrictEqual([...WRITE_TOOLS].sort(), ["completeMediaAsset", "createMediaAsset", "createSchedule", "insertContentItem", "retractContentItem", "updateContentItem", "updateContentItemFields", "updateOrgSchedulePause", "updateOrgScheduleStop", "updateSchedule"]);
   for (const name of MEDIA_READ_TOOLS) assert.ok(!WRITE_TOOLS.includes(name));
-  assert.deepStrictEqual(TOOL_SCOPES, {
-    listContentItems: "content:read",
-    getContentItem: "content:read",
-    getEvents: "events:read",
-    getConnections: "connections:read",
-    listSchedules: "schedule:read",
-    getScheduleById: "schedule:read",
-    getPlatformSessions: "connections:read",
-    getChromeProfileMappings: "connections:read",
-    insertContentItem: "content:write",
-    updateContentItem: "content:write",
-    getMediaAssetQuota: "content:read",
-    listMediaAssets: "content:read",
-    getMediaAsset: "content:read",
-    createMediaAsset: "content:write",
-    completeMediaAsset: "content:write",
-    getUser: "account:read",
-    getFeaturesByOrganization: "account:read",
-  });
-  assert.deepStrictEqual(WRITE_SCOPES, ["content:write"]);
+  assert.deepStrictEqual([...SENSITIVE_TOOLS].sort(), [...SENSITIVE].sort());
+  for (const [name, scope] of Object.entries({ listContentItems: "content:read", getEvents: "events:read", listRuns: "events:read", getConnections: "connections:read", getScheduleById: "schedule:read", getOrgSchedulePause: "schedule:read", createSchedule: "schedule:write", updateOrgScheduleStop: "controls:write", getUser: "account:read", getEntitlementSummary: "account:read", getProfiles: "profiles:read", getWorkspaces: "profiles:read", listRequests: "approvals:read", listFollowerHistory: "analytics:read", retractContentItem: "content:write" })) {
+    assert.strictEqual(TOOL_SCOPES[name], scope, name);
+  }
+  assert.deepStrictEqual(new Set(Object.values(TOOL_SCOPES)), new Set(["content:read", "content:write", "events:read", "connections:read", "schedule:read", "schedule:write", "controls:write", "account:read", "profiles:read", "approvals:read", "analytics:read"]));
+  assert.deepStrictEqual(WRITE_SCOPES, ["content:write", "schedule:write", "controls:write"]);
   // Fail closed: no kind, no version and no unreadable version gets a list.
   for (const [kind, version] of [["production", "garbage"], ["production", "staging-latest"], ["production", "6568"], ["staging", undefined], ["staging", "latest"], ["staging", "staging-"], ["staging", "6568"], ["staging", "production-v1.0.414"], ["name", "6568"], ["other", "1.0.405"], [undefined, "1.0.405"]]) {
     const e = expectedToolsForCloudVersion(kind, version, CHROME_TOOLS);
@@ -1103,7 +1128,7 @@ test("the contract file: three floors above the pre-U6 set, getUser and getFeatu
   }
 });
 
-test("the contract file rules: a served-false tool in a floor, floors out of order, a dropped tool and a write with no scope are all caught", () => {
+test("the contract file rules: a served-false tool in a floor, floors out of order, a dropped tool, a write with no scope, a sensitive read and an unreleased lower floor are all caught", () => {
   assert.deepStrictEqual(toolsContractProblems(TOOLS_CONTRACT), []);
   const copy = () => JSON.parse(JSON.stringify(TOOLS_CONTRACT));
   const problems = (mutate) => {
@@ -1111,17 +1136,27 @@ test("the contract file rules: a served-false tool in a floor, floors out of ord
     mutate(c);
     return toolsContractProblems(c).join("\n");
   };
-  assert.match(problems((c) => c.floors[1].required.push("getUser")), /floor media names getUser, which Cloud does not serve/);
-  assert.match(problems((c) => c.belowFloor.optional.push("getFeaturesByOrganization")), /belowFloor names getFeaturesByOrganization, which Cloud does not serve/);
+  // A contract-only operation (served: false) may be recorded, never required or optional.
+  const contractOnly = (c) => c.operations.push({ name: "getBillingAccount", access: "read", scope: "account:read", served: false, sensitive: false, planGated: false, summary: "Reads billing." });
+  assert.deepStrictEqual(toolsContractProblems((() => { const c = copy(); contractOnly(c); return c; })()), []);
+  assert.match(problems((c) => { contractOnly(c); c.floors[1].required.push("getBillingAccount"); }), /floor media names getBillingAccount, which Cloud does not serve/);
+  assert.match(problems((c) => { contractOnly(c); c.belowFloor.optional.push("getBillingAccount"); }), /belowFloor names getBillingAccount, which Cloud does not serve/);
   assert.match(problems((c) => c.floors[1].required.push("deleteEverything")), /floor media names deleteEverything, which is not an operation/);
   assert.match(problems((c) => (c.floors[1].production = "1.0.397")), /floor media production 1\.0\.397 is not above the floor before it/);
   // A floor records production only: a staging label orders no builds, so the schema refuses a staging key, number or label alike.
   for (const staging of ["6568", "staging-6568", "staging-latest"]) assert.match(problems((c) => (c.floors[1].staging = staging)), /does not match schemas\/hosted-mcp-tools\.schema\.json: #\/floors\/1: Property "staging" does not match additional properties schema/);
   assert.match(problems((c) => (c.floors[1].production = "staging-6568")), /does not match schemas\/hosted-mcp-tools\.schema\.json: #\/floors\/1\/production/);
   assert.match(problems((c) => (c.floors[1].required = c.floors[1].required.filter((n) => n !== "insertContentItem"))), /floor media drops insertContentItem/);
-  assert.match(problems((c) => (c.floors.at(-1).required = c.floors.at(-1).required.filter((n) => n !== "getChromeProfileMappings"))), /getChromeProfileMappings is served but the highest floor \(chrome-profile-mappings\) lists it/);
-  assert.match(problems((c) => delete c.operations.find((o) => o.name === "createMediaAsset").scope), /#\/operations\/13: Instance does not have required property "scope"/);
-  assert.match(problems((c) => delete c.operations.find((o) => o.name === "getEvents").scope), /#\/operations\/2: Instance does not have required property "scope"/);
+  assert.match(problems((c) => (c.floors.at(-1).required = c.floors.at(-1).required.filter((n) => n !== "getChromeProfileMappings"))), /getChromeProfileMappings is served but the highest floor \(results\) lists it/);
+  const at = (name) => TOOLS_CONTRACT.operations.findIndex((o) => o.name === name);
+  assert.match(problems((c) => delete c.operations.find((o) => o.name === "createMediaAsset").scope), new RegExp(`#/operations/${at("createMediaAsset")}: Instance does not have required property "scope"`));
+  assert.match(problems((c) => delete c.operations.find((o) => o.name === "getEvents").scope), new RegExp(`#/operations/${at("getEvents")}: Instance does not have required property "scope"`));
+  for (const field of ["sensitive", "planGated"]) assert.match(problems((c) => delete c.operations[0][field]), new RegExp(`#/operations/0: Instance does not have required property "${field}"`));
+  assert.match(problems((c) => (c.operations.find((o) => o.name === "getEvents").sensitive = true)), /read operation getEvents is sensitive: only a write can end or withdraw something/);
+  // Only the highest floor may be the next release's, and released is only ever written as false.
+  assert.match(problems((c) => (c.floors[3].released = false)), /floor schedule-controls says released: false, but only the highest floor \(results\) may/);
+  assert.match(problems((c) => (c.floors.at(-1).released = true)), new RegExp(`#/floors/${TOOLS_CONTRACT.floors.length - 1}/released`));
+  assert.deepStrictEqual(toolsContractProblems((() => { const c = copy(); delete c.floors.at(-1).released; return c; })()), [], "the floor becomes released by dropping the field");
   assert.match(problems((c) => (c.operations.find((o) => o.name === "getEvents").scope = "events:write")), /read operation getEvents names scope "events:write", not a :read scope/);
   assert.match(problems((c) => (c.operations.find((o) => o.name === "createMediaAsset").scope = "content:read")), /write operation createMediaAsset names scope "content:read", not a :write scope/);
   assert.match(problems((c) => (c.operations[0].summary = "a | b.")), /#\/operations\/0\/summary/);
@@ -1166,10 +1201,10 @@ test("below the U6 floor the write tools are extras and fail on production; stag
   const env = { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN };
   const nine = await smoke(await stagingCloud(t, { version: PRE_U6.staging, tools: U6_TOOLS }), env);
   assert.strictEqual(nine.status["mcp-token-tools-list"], "pass", nine.out);
-  assert.match(nine.out, /Cloud staging staging-6559: the list is the U6 set, not the newest \(chrome-profile-mappings\)/);
+  assert.match(nine.out, /Cloud staging staging-6559: the list is the U6 set, not the newest \(results\)/);
   const partial = await smoke(await stagingCloud(t, { version: PRE_U6.staging, tools: [...EXPECTED_TOOLS, "insertContentItem", "updateContentItem"] }), env);
   assert.strictEqual(partial.status["mcp-token-tools-list"], "fail");
-  assert.match(partial.out, /the list is none of the recorded sets, compared here with the newest, chrome-profile-mappings/);
+  assert.match(partial.out, /the list is none of the recorded sets, compared here with the newest, results/);
 });
 
 test("a Cloud version that cannot be fetched or parsed fails tools/list instead of loosening it", async (t) => {
@@ -1244,18 +1279,20 @@ test("staging labels order nothing: each recorded set passes under any label, a 
   // The live case of 2026-12-05: staging-6477 served the fifteen, and failed while 6560 and 6568 were recorded as staging floors.
   const preview = await smoke(await stagingCloud(t, { version: STAGING_PREVIEW, tools: CHROME_TOOLS }), env);
   assert.strictEqual(preview.status["mcp-token-tools-list"], "pass", preview.out);
-  assert.match(preview.out, /PASS mcp-token-tools-list: [^\n]*\(Cloud staging staging-6477: the list is the chrome-profile-mappings set; a staging version orders no builds, so the list picks the set\)/);
+  assert.match(preview.out, /PASS mcp-token-tools-list: [^\n]*\(Cloud staging staging-6477: the list is the chrome-profile-mappings set, not the newest \(results\); a staging version orders no builds, so the list picks the set\)/);
   for (const version of ["staging-9999", "staging-latest"]) {
     const media = await smoke(await stagingCloud(t, { version, tools: MEDIA_TOOLS }), env);
     assert.strictEqual(media.status["mcp-token-tools-list"], "pass", media.out);
-    assert.match(media.out, new RegExp(`Cloud staging ${version}: the list is the media set, not the newest \\(chrome-profile-mappings\\)`));
+    assert.match(media.out, new RegExp(`Cloud staging ${version}: the list is the media set, not the newest \\(results\\)`));
   }
-  const extra = await smoke(await stagingCloud(t, { version: "staging-latest", tools: [...CHROME_TOOLS, "deleteEverything"] }), env);
+  const extra = await smoke(await stagingCloud(t, { version: "staging-latest", tools: [...RESULTS_TOOLS, "deleteEverything"] }), env);
   assert.strictEqual(extra.status["mcp-token-tools-list"], "fail");
   assert.match(extra.out, /FAIL mcp-token-tools-list: [^\n]*\(extra deleteEverything; Cloud staging staging-latest: the list is none of the recorded sets/);
   const between = await smoke(await stagingCloud(t, { version: MEDIA.staging, tools: [...U6_TOOLS, "getMediaAsset"] }), env);
   assert.strictEqual(between.status["mcp-token-tools-list"], "fail");
-  assert.match(between.out, /missing getChromeProfileMappings,getMediaAssetQuota,listMediaAssets,createMediaAsset,completeMediaAsset; Cloud staging staging-6568: the list is none of the recorded sets/);
+  const missing = between.out.match(/missing ([^;]*); Cloud staging staging-6568: the list is none of the recorded sets/)?.[1]?.split(",");
+  assert.ok(missing, between.out);
+  assert.deepStrictEqual([...missing].sort(), RESULTS_TOOLS.filter((n) => ![...U6_TOOLS, "getMediaAsset"].includes(n)).sort(), "compared with the newest set, every tool it lacks is named");
   // A staging label is never a production version.
   for (const version of ["staging-latest", STAGING_PREVIEW]) {
     const prod = await smoke(await production(t, { version, tools: CHROME_TOOLS }), SIGNED_IN);
@@ -1287,12 +1324,43 @@ test("Chrome profile mappings floor production Cloud: exactly the fifteen tools 
   assert.match(noSelector.out, /FAIL mcp-token-tools-list: .*no organizationId on getChromeProfileMappings[;)]/);
 });
 
+test("schedule-controls and profiles-approvals production Cloud: exactly the 23 at 1.0.415 and the 37 at 1.0.416 and 1.0.417, with no floor-released check", async (t) => {
+  for (const [version, tools, added] of [[SCHEDULE.production, SCHEDULE_TOOLS, SCHEDULE_ADDED], [PROFILES.production, PROFILES_TOOLS, PROFILES_ADDED], ["production-v1.0.417", PROFILES_TOOLS, PROFILES_ADDED]]) {
+    const ok = await smoke(await production(t, { version, tools }), SIGNED_IN);
+    assert.strictEqual(ok.code, 0, `${version}\n${ok.out}`);
+    assert.ok(ok.out.includes(`PASS mcp-token-tools-list: tools/list 200 tools=${tools.join(",")} (Cloud production ${version})\n`), ok.out);
+    assert.ok(!("mcp-token-floor-released" in ok.status), "a released floor has nothing to report");
+    const short = await smoke(await production(t, { version, tools: tools.filter((n) => !added.includes(n)) }), SIGNED_IN);
+    assert.strictEqual(short.code, 1, version);
+    assert.match(short.out, new RegExp(`FAIL mcp-token-tools-list: .*\\(missing ${added.join(",")}; Cloud production `));
+  }
+  // The failure the scheduled smoke reported from 2026-12-07: production 1.0.416 listed the 37 while the contract stopped at the fifteen.
+  // Production 1.0.417 is held to the 37, so the results reads staging already serves are extras there.
+  const early = await smoke(await production(t, { version: "production-v1.0.417", tools: RESULTS_TOOLS }), SIGNED_IN);
+  assert.strictEqual(early.code, 1);
+  assert.match(early.out, new RegExp(`FAIL mcp-token-tools-list: .*\\(extra ${RESULTS_ADDED.join(",")}; Cloud production production-v1\\.0\\.417\\)`));
+});
+
+test("the unreleased results floor: staging that serves the 45 passes, and production that reaches 1.0.418 passes the list but fails floor-released until the contract drops released", async (t) => {
+  const staging = await smoke(await stagingCloud(t, { version: RESULTS.staging, tools: RESULTS_TOOLS }), { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(staging.code, 0, staging.out);
+  assert.match(staging.out, /PASS mcp-token-tools-list: [^\n]*\(Cloud staging staging-6621: the list is the results set; a staging version orders no builds, so the list picks the set\)/);
+  assert.ok(!("mcp-token-floor-released" in staging.status), "staging orders no builds, so it never says production reached a floor");
+  const prod = await smoke(await production(t, { version: RESULTS.production, tools: RESULTS_TOOLS }), SIGNED_IN);
+  assert.strictEqual(prod.status["mcp-token-tools-list"], "pass", prod.out);
+  assert.strictEqual(prod.code, 1, prod.out);
+  assert.match(prod.out, /FAIL mcp-token-floor-released: Cloud production production-v1\.0\.418 has reached the results floor, which hosted\/schemas\/hosted-mcp-tools\.json still marks released: false, so the docs call its tools arriving with the next release: drop "released" from that floor, run make generate and commit/);
+  // On the root path only the catalog is checked, so the floor is reported once per token.
+  assert.ok(!("mcp-token-root-floor-released" in prod.status));
+});
+
 test("the test account at the media floor: every write tool is refused with 403, the quota shows no Drive, and the upload is a named skip", async (t) => {
   const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS });
   const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
   assert.strictEqual(code, 0, out);
   assert.match(out, /PASS user-token-write-scope: tools\/call insertContentItem, updateContentItem, createMediaAsset, completeMediaAsset without content:write each refused with 403 insufficient_scope/);
-  for (const name of WRITE_TOOLS) assert.strictEqual(callsTo(mock, name).length, 1, `${name} was called once`);
+  for (const name of MEDIA_FLOOR_WRITES) assert.strictEqual(callsTo(mock, name).length, 1, `${name} was called once`);
+  for (const name of WRITE_TOOLS.filter((n) => !MEDIA_FLOOR_WRITES.includes(n))) assert.strictEqual(callsTo(mock, name).length, 0, `${name} is not listed at the media floor, so it is never called`);
   assert.match(out, /PASS user-token-media-quota: tools\/call getMediaAssetQuota 200 backends=gdrive driveConnections=0 \(no Drive connection\)/);
   assert.ok(!("user-token-media-upload" in status), "the upload needs the supplied write token");
   assert.ok(!("user-token-media-create-no-drive" in status), "without content:write the create is the 403 write-scope check, not a 404");
@@ -1313,10 +1381,18 @@ test("a media write that succeeds without content:write fails the write-scope ch
 });
 
 test("each write is checked against its own scope: a 403 naming another scope fails, naming the tool and both scopes", async (t) => {
-  const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, challengeScope: "schedule:write" }), REFUSE_ACCOUNT);
+  const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, challengeScope: "billing:write" }), REFUSE_ACCOUNT);
   assert.strictEqual(code, 1, out);
   assert.strictEqual(status["user-token-write-scope"], "fail");
-  for (const name of WRITE_TOOLS) assert.match(out, new RegExp(`tools/call ${name} was refused for scope "schedule:write", but the contract says it needs ${scopeOf(name)}`));
+  for (const name of MEDIA_FLOOR_WRITES) assert.match(out, new RegExp(`tools/call ${name} was refused for scope "billing:write", but the contract says it needs ${scopeOf(name)}`));
+  // At the schedule-controls floor each write is held to its own scope: one challenge naming content:write is wrong for the schedule and control writes only.
+  const mixed = await smoke(await production(t, { version: SCHEDULE.production, tools: SCHEDULE_TOOLS, challengeScope: "content:write" }), REFUSE_ACCOUNT);
+  assert.strictEqual(mixed.status["user-token-write-scope"], "fail", mixed.out);
+  for (const name of ["createSchedule", "updateSchedule", "updateOrgSchedulePause", "updateOrgScheduleStop"]) assert.match(mixed.out, new RegExp(`tools/call ${name} was refused for scope "content:write", but the contract says it needs ${scopeOf(name)}`));
+  for (const name of [...MEDIA_FLOOR_WRITES, "updateContentItemFields", "retractContentItem"]) assert.ok(!mixed.out.includes(`tools/call ${name} was refused for scope`), name);
+  const right = await smoke(await production(t, { version: SCHEDULE.production, tools: SCHEDULE_TOOLS }), REFUSE_ACCOUNT);
+  assert.strictEqual(right.status["user-token-write-scope"], "pass", right.out);
+  assert.match(right.out, /PASS user-token-write-scope: tools\/call insertContentItem, updateContentItem, updateContentItemFields, retractContentItem, createMediaAsset, completeMediaAsset without content:write; createSchedule, updateSchedule without schedule:write; updateOrgSchedulePause, updateOrgScheduleStop without controls:write each refused with 403 insufficient_scope/);
 });
 
 test("a write's 403 must name this origin's metadata for the path used: Cloud's own or another path's fails, naming the tool", async (t) => {
@@ -1324,7 +1400,7 @@ test("a write's 403 must name this origin's metadata for the path used: Cloud's 
     const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, stepUpMetadata }), REFUSE_ACCOUNT);
     assert.strictEqual(code, 1, out);
     assert.strictEqual(status["user-token-write-scope"], "fail", out);
-    for (const name of WRITE_TOOLS) {
+    for (const name of MEDIA_FLOOR_WRITES) {
       assert.match(out, new RegExp(`tools/call ${name} was refused, but its challenge lacks resource_metadata="https://mcp\\.blowhorn\\.ai/\\.well-known/oauth-protected-resource/mcp"`), stepUpMetadata);
     }
   }
@@ -1561,7 +1637,7 @@ test("a Cloud that serves the surface: titles and annotations, every page of res
   assert.strictEqual(code, 0, out);
   for (const name of SURFACE_CHECKS) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   assert.strictEqual(status["mcp-token-tools-list"], "pass", "a paged tools/list is read to its last page, so no tool is missing");
-  assert.match(out, /PASS mcp-token-tool-annotations: tools\/list: 14 tools, each with a title and annotations; reads readOnlyHint true, writes not/);
+  assert.match(out, /PASS mcp-token-tool-annotations: tools\/list: 14 tools, each with a title and annotations; reads readOnlyHint true, writes not; destructiveHint true exactly on the sensitive writes/);
   assert.match(out, /PASS mcp-token-resources: resources\/list 200 uris=cloud:\/\/account\/context,cloud:\/\/other; resources\/templates\/list 200 templates=cloud:\/\/account\/context\{\?organizationId\}/);
   assert.match(out, /PASS mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; prompts\/get weekly-results 200 messages=1/);
 });
@@ -1582,6 +1658,9 @@ test("a served surface that is wrong fails: a missing title, a read not marked r
   const broken = await run({ resources: "broken", prompts: "silent" });
   assert.match(broken.out, /FAIL mcp-token-resources: the resources capability is advertised but a list method failed: .*resources down/);
   assert.match(broken.out, /FAIL mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; prompts\/get weekly-results answered no messages/);
+  const destructive = await run({ annotations: "wrong-destructive" }, SCHEDULE_TOOLS);
+  assert.strictEqual(destructive.status["mcp-token-tool-annotations"], "fail", destructive.out);
+  assert.match(destructive.out, /FAIL mcp-token-tool-annotations: tools\/list: destructiveHint is not true on the sensitive writes retractContentItem,updateSchedule,updateOrgScheduleStop; destructiveHint is true on [^;]*getEvents[^;]*insertContentItem[^;]*, which the contract does not mark sensitive/);
   const args = await run({ prompts: "arguments" });
   assert.match(args.out, /PASS mcp-token-prompts: prompts\/list 200 prompts=draft-posts,weekly-results; every prompt needs an argument, so none is fetched/);
 });
@@ -1616,4 +1695,10 @@ test("judgeToolAnnotations: none served is a skip; once served, titles, annotati
   assert.deepStrictEqual(judgeToolAnnotations([...good, { name: "getEvents2", title: " " }]).problems, ["no title on getEvents2", "no annotations on getEvents2"]);
   assert.deepStrictEqual(judgeToolAnnotations([{ ...good[0], annotations: {} }, good[1]]).problems, ["readOnlyHint is not true on the read getEvents"]);
   assert.deepStrictEqual(judgeToolAnnotations([good[0], { ...good[1], annotations: { readOnlyHint: true } }]).problems, ["readOnlyHint is true on the write insertContentItem"]);
+  // destructiveHint is held to the contract's sensitive flag, both ways.
+  const stop = annotate({ name: "updateOrgScheduleStop" }, "all");
+  assert.strictEqual(stop.annotations.destructiveHint, true);
+  assert.deepStrictEqual(judgeToolAnnotations([...good, stop]).problems, []);
+  assert.deepStrictEqual(judgeToolAnnotations([...good, { ...stop, annotations: { readOnlyHint: false } }]).problems, ["destructiveHint is not true on the sensitive write updateOrgScheduleStop"]);
+  assert.deepStrictEqual(judgeToolAnnotations([good[0], { ...good[1], annotations: { readOnlyHint: false, destructiveHint: true } }]).problems, ["destructiveHint is true on insertContentItem, which the contract does not mark sensitive"]);
 });
