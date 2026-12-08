@@ -20,10 +20,10 @@
   "mcpName": "io.github.blowhorn-ai/blowhorn",
   "type": "commonjs",
   "bin": {
-    "blowhorn-mcp": "bin/blowhorn-mcp.js"
+    "blowhorn-mcp": "launcher/blowhorn-mcp.js"
   },
   "files": [
-    "bin/",
+    "launcher/",
     "lib/launcher-common.js",
     "lib/EngineRecord.schema.json"
   ],

@@ -5,6 +5,13 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Claude plugin directory readiness (#5): the npm launcher moves from
+  `bin/blowhorn-mcp.js` to `launcher/blowhorn-mcp.js`, because claude.ai
+  refuses a plugin with files in `bin/`. The installed command is still
+  `blowhorn-mcp`. `.claude-plugin/plugin.json` gains `icon` (the listing
+  logo) and `privacyPolicyUrl` (the listing's privacy URL), and
+  `claude plugin validate .` now reports nothing.
+
 ## 1.5.0
 
 - Launcher: the shared core `lib/launcher-common.js` gains additive,
