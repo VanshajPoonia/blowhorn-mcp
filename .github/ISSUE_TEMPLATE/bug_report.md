@@ -3,7 +3,7 @@ name: 🐛 General Bug Report
 about: Report an issue to help improve Blowhorn.
 title: ''
 labels: 
-- 'bug'
+- 'kind/bug'
 - 'help wanted'
 assignees: ''
 ---

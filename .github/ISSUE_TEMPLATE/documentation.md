@@ -3,7 +3,7 @@ name: 📄 Documentation issue
 about: Issues related to Blowhorn documentation.
 title: '[Docs] '
 labels: 
-- documentation
+- kind/documentation
 - language/markdown
 - help wanted
 assignees: ''
