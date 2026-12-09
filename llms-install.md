@@ -32,17 +32,21 @@ secrets.
 
 Restart Cline (or reload the editor window). When Cline asks you to sign in
 to Blowhorn, do that. The `blowhorn` server should show as connected in
-Cline's MCP Servers view, with its tools listed. At Cloud 1.0.405 and later
-the hosted server lists 14 tools. Ten read: `getConnections`, `getEvents`,
-`getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`,
-`getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and
-`getMediaAsset`. Four write, and need the `content:write` scope:
-`insertContentItem` and `updateContentItem` save content, which goes out on
-the person's own schedule from the Blowhorn desktop app (or waits for a
-person's approval, where the organization's plan includes approval), and
-`createMediaAsset` and `completeMediaAsset` upload an image or video. None of
-them publish directly, approve or run a schedule. `updateContentItem`
-requires `expectedFingerprint`.
+Cline's MCP Servers view, with its tools listed.
+
+<!-- BEGIN GENERATED hosted-tools:summary: scripts/generate.js writes this from hosted/schemas/hosted-mcp-tools.json; edit that file and run make generate -->
+At Blowhorn Cloud 1.0.416 and later the hosted server lists 37 tools. 27 read: `listContentItems`, `getContentItem`, `getMentionAliases`, `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `listRequests`, `getRequest`, `listSchedules`, `getScheduleById`, `getOrgSchedulePause`, `getOrgScheduleStop`, `getEvents`, `getProfiles`, `getProfileById`, `getProfileConnections`, `getProfileConnectionMappings`, `getWorkspaces`, `getWorkspaceById`, `getProfilesOfWorkspace`, `getConnections`, `getDesktopConnectionsOfOrganization`, `getPlatformSessions`, `getChromeProfileMappings`, `getUser`, `getOrgs` and `getFeaturesByOrganization`. Ten write: `insertContentItem`, `updateContentItem`, `updateContentItemFields`, `retractContentItem`, `createMediaAsset` and `completeMediaAsset` need the `content:write` scope; `createSchedule` and `updateSchedule` need the `schedule:write` scope; `updateOrgSchedulePause` and `updateOrgScheduleStop` need the `controls:write` scope. The next Blowhorn Cloud release (1.0.418) adds eight reads: `getActivityResult`, `listActivityMetrics`, `listContentMetrics`, `listFollowerMetrics`, `listFollowerHistory`, `listFollowerDemographics`, `listRuns` and `getEntitlementSummary`. They are not available before that release. [Tools](https://github.com/blowhorn-ai/blowhorn-mcp#tools) lists what each does, the scope each names and which ones need a feature of the organization's plan.
+<!-- END GENERATED hosted-tools:summary -->
+
+The content writes save content, which goes out on the person's own schedule
+from the Blowhorn desktop app (or waits for a person's approval, where the
+organization's plan includes approval), the schedule writes create, change,
+pause or stop scheduled work that the desktop app runs, and the media writes
+upload an image or video. No tool publishes directly, and no tool approves
+or denies an approval request. The content edits require
+`expectedFingerprint`. Confirm every write with the person first; the
+[Blowhorn skill](skills/blowhorn/SKILL.md) has the workflows and how to
+recover from each tool error.
 
 `getConnections` answers a page with `connections`, `totalCount` and an
 optional `statusSummary`. When `kind`, `status` or `type` is set,

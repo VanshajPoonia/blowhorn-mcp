@@ -2,12 +2,25 @@
 
 Notes for coding agents working in this repo.
 
+- **Vision**: `VISION.md` is the acceptance policy for this repo. Read it
+  before a change that widens the edge, adds a tool or changes sign-in, and
+  hold the change to its "aligns" and "resisted" tests.
 - **Generated files**: `server.json`, `.claude-plugin/plugin.json`,
   `.claude-plugin/marketplace.json`, `.mcp.json`, `.cursor-plugin/plugin.json`,
   `.cursor-plugin/mcp.json`, `mcp.json`, `plugin.json`, `.github/plugin/marketplace.json`,
   `gemini-extension.json` and `glama.json` are written by
   `scripts/generate.js` from `listing/listing.json` and `package.json`. Never
   edit them by hand: change the source, run `make generate`, commit both.
+- **Generated doc regions**: the `<!-- BEGIN GENERATED hosted-tools:... -->`
+  blocks in `README.md`, `llms-install.md`, `skills/blowhorn/SKILL.md` and
+  `hosted/README.md` (tool tables, tool counts, Cloud version floors) are
+  written by `make generate` (`scripts/tools-docs.js`) from
+  `hosted/schemas/hosted-mcp-tools.json`, the one place the hosted tool list
+  and each tool's scope live. Never edit inside them. Hand-written copy
+  around them, and `listing/listing.json`'s `longDescription`, must not state
+  a tool count and may name only served tools and contract scopes (`make
+  check-facts`). A new tool or floor is one contract edit plus `make
+  generate`; see `hosted/README.md` Tool floors.
 - **Check before you finish**: run `make check`. It fails on drift between
   the sources and the generated files, schema errors, copy rule breaks, a bad
   skill frontmatter, docs that disagree with `listing/listing.json`'s
@@ -32,7 +45,8 @@ Notes for coding agents working in this repo.
   Cloudflare Worker with its own package. `/` and `/mcp` behave the same and
   both go to Cloud's `/mcp`; each is its own protected resource
   (`https://mcp.blowhorn.ai` and `https://mcp.blowhorn.ai/mcp`), with its own
-  RFC 9728 document and its own 401 `resource_metadata`. The Worker carries
+  RFC 9728 document and its own `resource_metadata` in the 401 and 403
+  `insufficient_scope` challenges. The Worker carries
   MCP requests to Cloud's `/mcp` and the answers back.
   An unauthenticated GET on `/` or `/mcp` (no usable Bearer token) is answered here
   and is not forwarded: a browser navigation (GET or HEAD, no Authorization header,

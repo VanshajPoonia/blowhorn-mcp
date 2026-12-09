@@ -1,62 +1,58 @@
 # Vision
 
-`blowhorn-mcp` exists so that an AI assistant can work with a person's Blowhorn account through MCP, signed in as that person, with no key to copy and nothing to run on their own computer (#30, #51, #107).
-It serves people who connect Claude, Cursor, GitHub Copilot, Grok Bot or another MCP client to Blowhorn, and the registries and catalogs that list Blowhorn (#6, #36, #47, #65).
-It owns exactly one thing: the public MCP edge at mcp.blowhorn.ai in front of Cloud, together with the listing files that point clients at it and the macOS launcher (#1, #103, #106).
+`blowhorn-mcp` exists so that any AI agent can work with a person's Blowhorn account through one standard, safe door.
+It serves people who use MCP clients - Claude, ChatGPT, Cursor, GitHub Copilot, Gemini and others - and the agents acting for them.
+It turns an MCP client's sign-in into scoped tools over the person's account: content, media, schedules, connections, sessions and activity.
+It owns exactly one thing: Blowhorn's public MCP edge - the hosted server at mcp.blowhorn.ai, its listings and its skill.
 
-## The gateway carries MCP and decides nothing
+## A light, permanent edge
 
-The hosted Worker is a transport proxy to Cloud's `/mcp`, and Cloud validates the token, runs the tools and owns the authorization server (#30, #60, #103).
-The Worker is never an MCP server, an authorization server, a token validator or a REST gateway, and it never forwards a token to a REST API (#30, #103).
-The upstream URL is a constant, only allow-listed headers cross the Worker, and redirects are never followed (#9, #30, #68).
-The public origin comes from a known deployment pair, never from the inbound Host, and an unknown pair fails closed (#68).
-Tenancy stays in Cloud: the organization selector reaches Cloud byte for byte, the gateway adds no identity header, and it never filters or rewrites rows (#67, #73).
-A 403 `insufficient_scope` challenge from Cloud gets the same `resource_metadata` rewrite as a 401, so a client that re-authorizes targets this origin and never Cloud's (#124).
-A wrong answer from Cloud is fixed in Cloud, and the gateway pins the contract in its smoke instead of patching the answer (#99, #101).
-The edge is permanent, and a URL that saved setups use keeps working as an alias when the public URL moves (#103, #106, #107).
+The hosted server sits in front of the account's MCP and adds no identity and no tenancy of its own.
+It may compose several account calls into one task-shaped tool and cache answers briefly, so agents need fewer round trips, but it never changes what the account decided.
+Tenancy, authorization and approval policy are decided by the account; the edge never filters out, alters or invents a row.
+The edge is permanent and its address is stable: an address once published keeps working.
+It owns only what an edge must: OAuth discovery, rate limits per caller and per address, body and time bounds, origin policy, and error codes in its own range.
+Its upstream is one fixed path on the account's host: only allow-listed headers cross it, a redirect is never followed, and the public origin comes from a known deployment, never from the inbound Host.
+A call over a rate limit gets 429 with `Retry-After`, never reaches the account and records no activity event, and a resource read spends the same budget as a tool call.
+A wrong answer from the account is fixed in the account, and the edge pins the contract in its smoke instead of patching the answer.
 
-## Abuse costs the caller, never Cloud
+## Safe by construction
 
-Each address and each caller has a rate limit, held by a Durable Object that fails closed when its binding is missing (#17, #25, #26).
-A resource read spends the same per-caller budget as a tool call, because Cloud runs its own API route to answer it (#125).
-A refused call gets 429 with `Retry-After`, never reaches Cloud and records no activity event (#17).
-An unauthenticated GET gets the 401 challenge at the edge without a call to Cloud, and only a browser navigation with no Authorization header gets a small public landing page instead (#39, #111).
-The landing page loads no script and no outside resource, and the live smoke fails on any script except the zone's own Insights beacon (#111, #113).
-The gateway keeps no copy of a token and never logs one, so revoking it at Cloud ends access on the next call (#9, #10, #11).
-Recording a tool call as an activity event never delays or fails the call, and it is never retried (#11).
+A person signs in with their own Blowhorn account through OAuth, and the client registers itself.
+A headless agent that cannot finish a browser sign-in may use a long-lived, scoped API key the person issued and can revoke.
+A clearly labelled demo set of read-only tools answers over seeded demo data without sign-in, so evaluators and directory reviewers can try Blowhorn; it never reaches a real account.
+Every tool names the scope it needs, and a client gets only the scopes the person granted.
+A 401 or a 403 `insufficient_scope` challenge from the account gets its `resource_metadata` rewritten to this origin, so a client that signs in again never targets the account's host.
+A tool may approve or deny a held post where the organization's written policy allows an agent to, and may ask the person's computer to run an approved item now instead of at its slot.
+Either way the public action still runs through the engine, in the person's own Chrome or through the account's official API, never from the edge.
+Tool results never carry passwords or sign-in tokens, and no token is ever logged.
+Every tool call is recorded as an activity event in the person's account, without delaying or failing the call.
+Local tools that could break a person's setup are hidden by default and opted into by the person.
 
-## Contracts are data with a schema
+## Everywhere agents look
 
-`listing/listing.json` is the single source, every manifest is generated from it, and a drift check fails on a hand edit (#1, #36, #47).
-Every operation in the hosted tool contract names its own scope, reads included, the docs' tool tables are generated from it, and the live smoke asks only for the read scopes the tools it calls need (#122, #123).
-Vendored schemas stay byte for byte, pinned by hash, and change only through their refresh target (#1, #9, #77).
-Gateway error codes are `blowhorn-mcp-NNNN` definitions in `hosted/errors/mcp.json`, valid against the vendored ErrorDefinition construct, with a matching `numericCode`, and a retired code stays as a tombstone and is never reused (#9, #17, #77, #78).
-The smoke's `tools/list` check is exact and derived from the schemas and a Cloud version floor, and it is never loosened to "at least" (#93, #97).
-Tests run the scripts, the launcher and the Worker and read their output, and they never grep source code (#1, #67, #83).
+Blowhorn is listed in every MCP marketplace, registry, catalog and plugin directory that will take it, and blowhorn-axi is listed wherever agent CLIs and skills are catalogued.
+Each listing is generated from one listing source and says only what is true today.
 
-## Copy says only what is true today
+## One contract, generated everywhere
 
-Docs describe the behavior production has now, and a change that depends on an unshipped Cloud change waits until Cloud ships it (#62, #109).
-The npm package and the official MCP Registry entry are named as published, and every other catalog listing stays future tense until it exists (#1, #23, #65).
-Docs and `listing/listing.json` agree on the tool list, the URLs and the minimum app version, and `make check` fails when they drift (#65, #95, #107).
-Copy says "Blowhorn", uses plain hyphens, names no personas, and names Cloud's origin hostname only inside `hosted/` (#1, #36, #60).
-The public docs do not name the authorization server's implementation (#60).
-No tool publishes directly, approves or runs a schedule, and the Blowhorn skill confirms content with the person before a write (#109).
+The hosted tool list and each tool's scope live in one contract file, and every tool table, count, skill and listing is generated from it.
+Shared shapes are vendored byte for byte from meshery/schemas and refreshed only by tool.
+Copy says only what is true today: a published listing is present tense, everything else future tense, and hand-written copy names no tool count.
+A daily public smoke against the live edge is the conformance check, and its tool list check is exact, never loosened to "at least".
+An error code is never reused: a retired one stays as a tombstone.
 
-## One release run ships and proves it
+## One hosted door
 
-Releases publish from master with trusted publishing and no stored npm token (#1, #6).
-One run publishes npm and the MCP Registry, deploys production and staging, checks Cloud's version and runs the signed-in smoke, and production signed-in is a hard gate (#76, #87, #88).
-The smoke runs daily on both origins as the public conformance check (#102).
-A desktop release that changes a vendored file redeploys the gateway, and a removed file warns instead of blocking the deploy (#76, #82).
+The hosted edge is the one MCP door: the npm launcher and local stdio server are retired in its favour, so there is one surface to keep exact.
+What only a local process could reach is reached through the blowhorn-axi CLI, not a second MCP server.
+The launcher's shared core stays a stable API for as long as blowhorn-axi's launcher uses it: it is added to, never changed.
 
 ## Scope
 
-`blowhorn-mcp` is not where tools are defined or run, and it never triggers a Cloud, schemas or desktop release (#67, #87).
-The npm launcher runs on macOS only, finds a local Blowhorn by what it can serve rather than by what is installed, and fails with a clear error when nothing can (#1, #83, #90, #95).
-`lib/launcher-common.js` is a stable API shared with a private launcher, so it gains functions and never changes existing ones (#1, #121).
-First-party code is Apache 2.0, and vendored schemas keep their own terms (#29).
-Every commit carries a DCO sign-off (#29, MAINTAINERS.md).
+blowhorn-mcp is not a second Blowhorn engine: it never acts on a social platform itself.
+It does not write content: Blowhorn's built-in model runs in the person's Blowhorn account, and generation never happens in the edge.
+It is not where tenancy, approval or entitlement are decided, and not a place where secrets or back-end hostnames are kept outside the hosted folder.
 
-A change aligns when it keeps the gateway a constant-upstream proxy, makes the edge harder to abuse without loading Cloud, turns a contract into a schema or an exact test, keeps the docs true to production, or makes one release run prove more.
-A change should be resisted when it lets the Worker decide, validate, store or rewrite what Cloud owns, builds a URL or identity from the request, hand-edits a generated or vendored file, loosens an exact check, describes behavior production does not have, names a listing that does not exist, or changes an existing launcher API.
+A change aligns when it lets an agent reach more of the person's own Blowhorn account through a scoped, generated, tested tool, puts Blowhorn in front of more agents, keeps the edge stable, or makes the public account of the tools more exact.
+A change should be resisted when it puts identity or tenancy decisions in the edge, changes what the account decided, lets an agent act around the organization's approval policy, acts on a platform from the edge, carries or logs a secret, breaks a published address, or describes a tool the account does not serve.

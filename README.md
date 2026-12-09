@@ -8,19 +8,23 @@ streamable HTTP. You sign in with your Blowhorn account through OAuth, and
 the client registers itself, so there is no key to copy and nothing to run
 on your own computer.
 
-The hosted server lists 14 tools at Cloud 1.0.405 and later. Ten read:
-`getConnections`, `getEvents`, `getContentItem`, `listContentItems`,
-`listSchedules`, `getScheduleById`, `getPlatformSessions`,
-`getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. An agent can
-review your connected profiles, your activity, your content, your schedules,
-where each social account is signed in and your uploaded media. Four write,
-and need the `content:write` scope: `insertContentItem` and
-`updateContentItem` save content, which then goes out on your own schedule
-from the Blowhorn desktop app, and `createMediaAsset` and `completeMediaAsset`
-upload an image or video (see [Upload images and video](#upload-images-and-video)).
-None of them publish directly, approve or run a schedule. If your
-organization's plan includes approval before publishing, a written item waits
-for a person to approve it. Tool results never carry secrets.
+<!-- BEGIN GENERATED hosted-tools:summary: scripts/generate.js writes this from hosted/schemas/hosted-mcp-tools.json; edit that file and run make generate -->
+At Blowhorn Cloud 1.0.416 and later the hosted server lists 37 tools. 27 read: `listContentItems`, `getContentItem`, `getMentionAliases`, `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `listRequests`, `getRequest`, `listSchedules`, `getScheduleById`, `getOrgSchedulePause`, `getOrgScheduleStop`, `getEvents`, `getProfiles`, `getProfileById`, `getProfileConnections`, `getProfileConnectionMappings`, `getWorkspaces`, `getWorkspaceById`, `getProfilesOfWorkspace`, `getConnections`, `getDesktopConnectionsOfOrganization`, `getPlatformSessions`, `getChromeProfileMappings`, `getUser`, `getOrgs` and `getFeaturesByOrganization`. Ten write: `insertContentItem`, `updateContentItem`, `updateContentItemFields`, `retractContentItem`, `createMediaAsset` and `completeMediaAsset` need the `content:write` scope; `createSchedule` and `updateSchedule` need the `schedule:write` scope; `updateOrgSchedulePause` and `updateOrgScheduleStop` need the `controls:write` scope. The next Blowhorn Cloud release (1.0.418) adds eight reads: `getActivityResult`, `listActivityMetrics`, `listContentMetrics`, `listFollowerMetrics`, `listFollowerHistory`, `listFollowerDemographics`, `listRuns` and `getEntitlementSummary`. They are not available before that release. [Tools](#tools) lists what each does, the scope each names and which ones need a feature of the organization's plan.
+<!-- END GENERATED hosted-tools:summary -->
+
+With the read tools an agent can review your organizations, publishing
+profiles and workspaces, your connected accounts and computers, your content
+queue, schedules and approval requests, your activity and your uploaded
+media. The writes queue, edit and retract content, create and change
+schedules, pause or stop all scheduled work, and upload an image or video
+(see [Upload images and video](#upload-images-and-video)). Everything goes
+out on your own schedule from the Blowhorn desktop app: no tool publishes
+directly. A queued item posts only when it is marked ready and no approval
+hold is open; if your organization's plan includes approval before
+publishing, an AI app's write waits for a person to approve it in the app,
+and no tool approves or denies a request. Tool results never carry
+passwords or sign-in tokens; the upload session URL that `createMediaAsset`
+returns is a one-file grant, so never store, log or show it.
 
 Reference: <https://blowhorn.ai/docs/reference/mcp-server/>.
 Setup notes: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.
@@ -75,21 +79,19 @@ This repo is also a Cursor and Grok Bot plugin (`.cursor-plugin/plugin.json`
 and `.cursor-plugin/mcp.json`). The plugin bundles the hosted MCP server and
 the [Blowhorn skill](skills/blowhorn/SKILL.md).
 
-- **Reads and guarded writes.** Ten read tools (`getConnections`,
-  `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`,
-  `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`,
-  `listMediaAssets` and `getMediaAsset`) review profiles, activity, content,
-  schedules, platform sessions and uploaded media. Two write tools
-  (`insertContentItem` and `updateContentItem`) need the `content:write`
-  scope and save content, which goes out on the person's own schedule from
-  the Blowhorn desktop app (or waits for a person's approval, where the
-  organization's plan includes approval). Two more (`createMediaAsset` and
-  `completeMediaAsset`) need the same scope and upload an image or video
-  through the person's Google Drive ([how](#upload-images-and-video)). The
-  server cannot publish directly, approve or run a schedule. Writes are
-  limited by a daily cap per organization on items created by AI apps
-  (`429`), take idempotency keys, and `updateContentItem` requires
-  `expectedFingerprint` in its input.
+- **Reads and guarded writes.** The plugin offers the hosted server's tools,
+  listed in [Tools](#tools) with the scope each needs. The reads review
+  organizations, profiles, connections, content, schedules, approval
+  requests, activity and uploaded media. The writes queue and edit content,
+  which goes out on the person's own schedule from the Blowhorn desktop app
+  (or waits for a person's approval, where the organization's plan includes
+  approval), create and change schedules, pause or stop scheduled work, and
+  upload an image or video through the person's Google Drive
+  ([how](#upload-images-and-video)). The server cannot publish directly or
+  approve. Content writes are limited by a daily cap per organization on
+  items created by AI apps (`cap_reached`), take idempotency keys, and edits
+  require `expectedFingerprint` in their input. The bundled skill covers the
+  workflows, the safety tiers and how to recover from each tool error.
 - **`getConnections` counts.** A page carries `connections`, `totalCount` and
   an optional `statusSummary` (connections counted by status). When you set
   `kind`, `status` or `type`, `statusSummary` is counted over the same
@@ -178,15 +180,35 @@ Register the hosted server as a [Remote MCP](https://docs.arcade.dev/en/operate/
 3. Under Advanced settings, choose OAuth2 authorization. Leave Client ID, Client Secret, Authorization URL and Token URL empty so Arcade uses dynamic client registration with PKCE, the same pattern as [Arcade's Atlassian remote MCP guide](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers/atlassian).
 4. Save, complete the Blowhorn OAuth sign-in, then pick the tools in an MCP Gateway.
 
-The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. `insertContentItem` and `updateContentItem` need the `content:write` scope and save content that goes out on the person's own schedule from the Blowhorn desktop app. `createMediaAsset` and `completeMediaAsset` need the same scope and upload a file through the person's Google Drive. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+[Tools](#tools) lists every hosted tool and the scope each needs. The content writes save content that goes out on the person's own schedule from the Blowhorn desktop app, and the media writes upload a file through the person's Google Drive. Arcade uses the tools; the server's resources and prompts are for clients that offer them, and it asks for no sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+
+### Muse
+
+A listing in Muse's connector directory is planned, and Blowhorn is not
+listed there yet
+([blowhorn-mcp#104](https://github.com/blowhorn-ai/blowhorn-mcp/issues/104)).
+Until then, add it as a custom connector. These steps were checked in the
+Muse app 15.1 on macOS:
+
+1. In a Muse chat, ask Muse to add a custom MCP connector with the URL
+   `https://mcp.blowhorn.ai`. Settings, Connectors has no add button for a
+   custom connector, so the chat is where you add it.
+2. Choose Connect on the connector card Muse shows.
+3. Your browser opens the Blowhorn sign-in. Sign in with your Blowhorn
+   account and allow Muse on the consent screen.
+4. Back in Muse, allow it to share information with blowhorn.ai.
+
+The connector then shows under Settings, Connectors, Connected as
+"Blowhorn - Custom", with Disconnect.
 
 ## Upload images and video
 
 An agent can attach an image or video to a content item. The bytes go from
 the agent straight to the person's own Google Drive; Cloud never carries
-them. The five media tools are `getMediaAssetQuota`, `listMediaAssets` and
+them. The media tools are `getMediaAssetQuota`, `listMediaAssets` and
 `getMediaAsset` (reads) and `createMediaAsset` and `completeMediaAsset`
-(writes, `content:write`). Only the `gdrive` backend is served.
+(writes; [Tools](#tools) names the scope each needs). Only the `gdrive`
+backend is served.
 
 **Before the first upload.** The person connects Google Drive once, in a
 browser, through `GET /api/integrations/gdrive/authorize` on the same Cloud
@@ -265,17 +287,92 @@ Past a pending cap, create answers `429` `meshery_cloud-3882` with
 | `meshery_cloud-3881` | 409 | Complete while the file is not in Drive yet: retry |
 | `meshery_cloud-3882` | 429 | Too many pending uploads |
 
-A token without `content:write` is refused with `403` `insufficient_scope`
-before any of these.
+A token without the scope a media write needs is refused with `403`
+`insufficient_scope` before any of these.
+
+## Tools
+
+The hosted server's tools at the newest production Blowhorn Cloud version
+`hosted/schemas/hosted-mcp-tools.json` records, then the tools the next
+release adds. The scope is the one Cloud's catalog names for each tool (the
+operation's `x-mcp` scope in meshery/schemas). Every tool, reads included,
+needs its scope: a token without it is refused with `403`
+`insufficient_scope`, and the challenge names the scope to ask for, so a
+client can step up. **Access**: Read changes nothing; Write changes the
+queue, schedules or uploads; Sensitive write can end or withdraw something a
+person set up (the tool's `destructiveHint`). **Plan-gated**: in an
+organization whose plan lacks the feature the tool needs, the call answers
+the `plan_required` tool error, which can name the plans that include it
+and who can change the plan. No tool approves, denies or publishes.
+
+<!-- BEGIN GENERATED hosted-tools:table: scripts/generate.js writes this from hosted/schemas/hosted-mcp-tools.json; edit that file and run make generate -->
+| Tool | Access | Scope | Plan-gated | What it does |
+|------|--------|-------|------------|--------------|
+| `listContentItems` | Read | `content:read` | Yes | Lists the organization's content items (planned posts), with whether each is marked ready, held for approval or posted. |
+| `getContentItem` | Read | `content:read` | Yes | Reads one content item. |
+| `getMentionAliases` | Read | `content:read` | Yes | Looks up the handle a member confirmed for each person or company a post tags, per platform. |
+| `insertContentItem` | Write | `content:write` | Yes | Adds one planned post to the queue; it goes out on the person's own schedule only once marked ready and not held for approval, and never publishes directly. |
+| `updateContentItem` | Write | `content:write` | Yes | Replaces the fields it sends (a sent `data` replaces all of it); needs `expectedFingerprint` and never approves or publishes directly. |
+| `updateContentItemFields` | Write | `content:write` | Yes | Changes only the `data` keys it sends and keeps the rest; needs `expectedFingerprint` and never approves or publishes directly. |
+| `retractContentItem` | Sensitive write | `content:write` | Yes | Takes a queued item back out of the queue without deleting it; only a person in the app puts it back. |
+| `getMediaAssetQuota` | Read | `content:read` | Yes | Shows the upload limits and `driveConnections`, the caller's own live Google Drive connections (empty when none). |
+| `listMediaAssets` | Read | `content:read` | Yes | Lists uploaded media assets. |
+| `getMediaAsset` | Read | `content:read` | Yes | Reads one uploaded media asset. |
+| `createMediaAsset` | Write | `content:write` | Yes | Starts an upload to the person's Google Drive and returns a one-file session URL; needs a Drive connection. |
+| `completeMediaAsset` | Write | `content:write` | Yes | Checks the uploaded file and makes the asset `ready`. |
+| `listRequests` | Read | `approvals:read` | Yes | Lists approval requests, pending and decided; no tool approves or denies one. |
+| `getRequest` | Read | `approvals:read` | Yes | Reads one approval request and, once decided, who decided it, when and why. |
+| `listSchedules` | Read | `schedule:read` | No | Lists schedules: actions a Blowhorn desktop app of the organization runs when they are due. |
+| `getScheduleById` | Read | `schedule:read` | No | Reads one schedule, with the outcome of its last run. |
+| `createSchedule` | Write | `schedule:write` | No | Creates a one-time or recurring schedule, or a dry run, that a Blowhorn desktop app of the organization runs when due. |
+| `updateSchedule` | Sensitive write | `schedule:write` | No | Changes, pauses, cancels or re-runs a schedule; needs `expectedUpdatedAt`. |
+| `getOrgSchedulePause` | Read | `schedule:read` | No | Shows whether all of the organization's scheduled work is paused, and why. |
+| `getOrgScheduleStop` | Read | `schedule:read` | No | Shows whether all of the organization's scheduled work is stopped, and why. |
+| `updateOrgSchedulePause` | Write | `controls:write` | No | Pauses or resumes all of the organization's scheduled work; a run in progress finishes. |
+| `updateOrgScheduleStop` | Sensitive write | `controls:write` | No | Stops, or releases the stop on, all of the organization's scheduled work; running work ends at its next safe point and is not finished later. |
+| `getEvents` | Read | `events:read` | No | Lists activity events. |
+| `getProfiles` | Read | `profiles:read` | No | Lists the publishing profiles the caller can see; resolve a profile a person names to its `id` here. |
+| `getProfileById` | Read | `profiles:read` | No | Reads one publishing profile. |
+| `getProfileConnections` | Read | `profiles:read` | No | Lists the platform accounts one publishing profile posts through. |
+| `getProfileConnectionMappings` | Read | `profiles:read` | No | Lists which platform accounts each publishing profile posts through, as ids. |
+| `getWorkspaces` | Read | `profiles:read` | No | Lists the workspaces the caller can see. |
+| `getWorkspaceById` | Read | `profiles:read` | No | Reads one workspace. |
+| `getProfilesOfWorkspace` | Read | `profiles:read` | No | Lists the publishing profiles assigned to one workspace. |
+| `getConnections` | Read | `connections:read` | No | Lists connected profiles: `connections`, `totalCount` and `statusSummary`. |
+| `getDesktopConnectionsOfOrganization` | Read | `connections:read` | No | Lists the computers that run the organization's Blowhorn desktop app, and whether each is online. |
+| `getPlatformSessions` | Read | `connections:read` | No | Shows where each social account is signed in. |
+| `getChromeProfileMappings` | Read | `connections:read` | No | Shows which Chrome profiles each computer uses for each app profile. |
+| `getUser` | Read | `account:read` | No | Reads the signed-in person and the organizations and roles they have. |
+| `getOrgs` | Read | `account:read` | No | Lists the organizations the caller belongs to; pass one `id` as `organizationId`. |
+| `getFeaturesByOrganization` | Read | `account:read` | No | Lists the features the organization's plan includes. |
+
+Arriving with the next Blowhorn Cloud release (1.0.418), not available before it:
+
+| Tool | Access | Scope | Plan-gated | What it does |
+|------|--------|-------|------------|--------------|
+| `getActivityResult` | Read | `analytics:read` | Yes | Shows what happened to one content item: whether it went out, its link, and its reception and follower change where measured. |
+| `listActivityMetrics` | Read | `analytics:read` | Yes | Lists how each post was received (impressions, clicks, reactions and more), one reading per export day. |
+| `listContentMetrics` | Read | `analytics:read` | Yes | Lists daily content figures of the organization's pages. |
+| `listFollowerMetrics` | Read | `analytics:read` | Yes | Lists daily new-follower figures of the organization's pages. |
+| `listFollowerHistory` | Read | `analytics:read` | Yes | Lists follower totals over time for the organization's profiles and pages. |
+| `listFollowerDemographics` | Read | `analytics:read` | Yes | Lists who follows the organization's pages, by location, job function, seniority, industry or company size. |
+| `listRuns` | Read | `events:read` | Yes | Lists the posting client's run records: each action run or scheduler tick, with its status, counts and error. |
+| `getEntitlementSummary` | Read | `account:read` | No | Shows what the organization's plan allows and how much is in use, including whether AI app writes wait for approval and the daily cap on them. |
+<!-- END GENERATED hosted-tools:table -->
 
 ## Example prompts
 
 These only read:
 
 1. "Show my Blowhorn connections."
-2. "List my content items."
-3. "What events do I have?"
+2. "Which of my posts are waiting for approval?"
+3. "List my schedules and tell me if anything is paused."
 4. "Show one content item and tell me its state."
+
+These write, so the agent confirms with you first:
+
+1. "Draft three LinkedIn posts about our launch and queue them for Tuesday."
+2. "Pause all scheduled work until Monday."
 
 ## If the client does not connect
 
@@ -288,7 +385,9 @@ More help: <https://blowhorn.ai/docs/reference/support/>
 ## Privacy Policy
 
 You sign in to the hosted server with your Blowhorn account. Tool results
-never carry secrets, and tool arguments are never logged.
+never carry passwords or sign-in tokens, and tool arguments are never logged.
+The one-file upload session URL that `createMediaAsset` returns is a grant to
+upload one file to your own Google Drive: never store, log or show it.
 
 - Privacy policy: <https://blowhorn.ai/legal/privacy/>
 - Terms: <https://blowhorn.ai/legal/terms/>
@@ -297,13 +396,19 @@ never carry secrets, and tool arguments are never logged.
 ## Repository layout
 
 Files marked generated are written by `make generate` from
-[`listing/listing.json`](listing/listing.json) and `package.json`. Never
-hand-edit them: change the source and regenerate. `make check` fails when
-they drift.
+[`listing/listing.json`](listing/listing.json) and `package.json`. Files
+marked "regions" carry HTML comment blocks marked `BEGIN GENERATED
+hosted-tools` (tool tables, tool counts, the Cloud version floors) that `make generate`
+writes from
+[`hosted/schemas/hosted-mcp-tools.json`](hosted/schemas/hosted-mcp-tools.json),
+the one place the hosted tool list and each tool's scope live. Never
+hand-edit a generated file or region: change the source and regenerate.
+`make check` fails when they drift, and when the copy around a region states
+a tool count or names a tool or scope the contract does not serve.
 
 | Path | What it is | Generated |
 |------|------------|-----------|
-| `bin/blowhorn-mcp.js` | The npm launcher | no |
+| `launcher/blowhorn-mcp.js` | The npm launcher | no |
 | `lib/launcher-common.js` | Launcher core, shared with the private repo's blowhorn-axi launcher | no |
 | `listing/listing.json` | The one source of truth for listing facts | no (source) |
 | `server.json` | MCP Registry entry | yes |
@@ -315,14 +420,15 @@ they drift.
 | `.github/plugin/marketplace.json` | Copilot CLI marketplace `blowhorn` | yes |
 | `gemini-extension.json` | Gemini CLI extension | yes |
 | `glama.json` | Glama maintainers | yes |
-| `skills/blowhorn/SKILL.md` | Agent skill, found by the Claude, Cursor, Copilot and Gemini packages | no |
-| `llms-install.md` | Install steps for Cline | no |
+| `README.md` | This file | regions |
+| `skills/blowhorn/SKILL.md` | Agent skill, found by the Claude, Cursor, Copilot and Gemini packages | regions |
+| `llms-install.md` | Install steps for Cline | regions |
 | `assets/` | Official Blowhorn app icon, SVG and 512x512 PNG | no |
 | `schemas/*.schema.json` | Our schemas for listing.json, Cursor, Gemini, the Copilot marketplace and plugin mcp.json files | no |
 | `schemas/vendor/` | Upstream schemas, byte for byte, with `SOURCES.json` | no (`make schemas-refresh`) |
-| `scripts/` | generate, validate, check and schemas-refresh | no |
+| `scripts/` | generate, tools-docs (the hosted-tools regions), validate, check and schemas-refresh | no |
 | `tools/` | Dev tooling package (Ajv), apart from the published package | no |
-| `hosted/` | The public MCP edge, a transport proxy to Cloud's `/mcp`, its own package; see [hosted/README.md](hosted/README.md) | no |
+| `hosted/` | The public MCP edge, a transport proxy to Cloud's `/mcp`, its own package; see [hosted/README.md](hosted/README.md) | `hosted/README.md` has regions |
 
 The hosted/ folder holds the public MCP edge, a transport proxy for the hosted server's `/mcp`; see [hosted/README.md](hosted/README.md).
 
@@ -330,7 +436,7 @@ The hosted/ folder holds the public MCP edge, a transport proxy for the hosted s
 
 ```bash
 make install   # dev tooling into tools/node_modules and hosted/node_modules
-make generate  # rewrite the generated files
+make generate  # rewrite the generated files and the hosted-tools regions of the docs
 make check     # what CI runs: drift, schemas, copy rules, skill, docs facts, logo, tests, tarball, hosted/
 ```
 

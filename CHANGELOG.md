@@ -5,6 +5,151 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Gemini CLI extension: the hosted server entry in `gemini-extension.json`
+  now says `"type": "http"`, so Gemini CLI connects over Streamable HTTP
+  and never falls back to SSE. Without `type`, Gemini CLI tries Streamable
+  HTTP first and retries as SSE when that fails. The schema adds `type`,
+  `migratedTo` and `plan` from the current extension reference.
+- Claude plugin directory readiness (#5): the npm launcher moves from
+  `bin/blowhorn-mcp.js` to `launcher/blowhorn-mcp.js`, because claude.ai
+  refuses a plugin with files in `bin/`. The installed command is still
+  `blowhorn-mcp`. `.claude-plugin/plugin.json` gains `icon` (the listing
+  logo) and `privacyPolicyUrl` (the listing's privacy URL), and
+  `claude plugin validate .` now reports nothing.
+- Hosted tool contract catches up with Cloud: `hosted/schemas/hosted-mcp-tools.json`
+  records every tool Cloud's catalog serves, each with its scope, a
+  `sensitive` flag (its destructive hint) and a `planGated` flag, and two
+  floors production already serves (`schedule-controls` at 1.0.415,
+  `profiles-approvals` at 1.0.416). The hosted smoke had failed on both
+  production and staging since 1.0.415 because the contract stopped at the
+  15 tools of 1.0.412. A new `results` floor at 1.0.418 is marked
+  `released: false` (schema and `scripts/tools-contract.js` rule: only the
+  highest floor may be): staging and Cloud master serve it, production does
+  not yet, so the production smoke keeps checking what production serves, the
+  docs list its tools as arriving with the next Blowhorn Cloud release, and
+  `*-floor-released` fails once production reaches it until the field is
+  dropped. The smoke also holds `destructiveHint` to `sensitive`.
+- Docs: the generated tool tables gain Access (Read, Write, Sensitive write)
+  and Plan-gated columns and a table of the tools the next release adds. The
+  Blowhorn skill is rewritten with workflows (draft and queue posts, schedule
+  work, check approvals, read results, upload media), a data-model primer,
+  safety tiers (what an AI app can never do) and recovery for each tool error
+  code (`plan_required` with `planRequirement`, `insufficient_scope`,
+  `organization_selection_required`, `cap_reached`, `rate_limited`). The
+  README, llms-install, listing copy, `hosted/README.md` and the Tool
+  contract section of MAINTAINERS.md follow, and stale claims go: read
+  scopes are enforced, and the server offers resources and prompts.
+
+## 1.5.0
+
+- Launcher: the shared core `lib/launcher-common.js` gains additive,
+  platform-aware exports for the blowhorn-axi launcher (private repo, through
+  the submodule): `programFile`, `pathDirs`, `programCandidates`, `isProgram`,
+  `findProgramOnPath`, `installDirs`, `findInstalledProgram`,
+  `launcherLoop`/`LAUNCHER_ENV`, `passthroughProgram` and `npmCommand`. No
+  existing export changes. This repository's own bin stays as it was
+  (blowhorn-ai/blowhorn-mcp#121, refs blowhorn-ai/blowhorn#4703).
+
+- Hosted smoke: a new floor, production 1.0.412, expects 15 tools: the
+  read `getChromeProfileMappings` (scope `connections:read`), which must
+  take `organizationId`. The scheduled smoke had failed on production since
+  1.0.412 with `extra getChromeProfileMappings`. The generated tool tables
+  and counts follow from the contract.
+- Hosted smoke and release: staging has no floors and no minimum version.
+  Staging reports `staging-<label>`, where the label is the pull request the
+  deployed build previews, a release name or `latest`, and a label orders no
+  builds (a preview of an older pull request can carry newer code, as
+  `staging-6477` did). The smoke now requires staging's `tools/list` to
+  equal one of the recorded sets exactly and says which; production still
+  picks its set by version. The contract schema refuses a floor's `staging`
+  key, the floors table drops its staging column, `check-cloud-version.js`
+  is production only and refuses `--kind staging` with the reason, and
+  `MIN_STAGING_CLOUD_VERSION` (`make publish`, `make cut-release`) and
+  `publish.yml`'s `min_staging_cloud_version` input are gone.
+- Docs: the README gains a Muse entry under Connect with the steps checked
+  in the Muse app 15.1 on macOS (ask Muse in a chat to add a custom MCP
+  connector, Connect, sign in, allow); the directory listing stays planned
+  (blowhorn-mcp#104). "Tool results never carry secrets" was false for the
+  one-file upload URL `createMediaAsset` returns; the README and listing now
+  say results never carry passwords or sign-in tokens and treat that URL as
+  a grant.
+
+- Hosted gateway: a `resources/read` now spends the per-caller rate limit
+  (60 a minute per token), sharing one budget with `tools/call`, because
+  Cloud runs its own API routes for the caller to answer it
+  (`cloud://account/context`, layer5io/meshery-cloud#6606). The list
+  methods, `prompts/get`, `initialize` and `ping` stay free. A batch
+  carrying either is still refused uncounted. The `method` key still counts
+  however it is cased, and when any of two spellings names a counted
+  method. The caller `429` answers the refused message's `id`, read the
+  same way. Its log line now names the `method`. `resources/read` is not
+  mapped to a tool error: Cloud answers a missing organization inside the
+  resource. blowhorn-mcp-1010's descriptions say "tool calls and resource
+  reads".
+- Hosted docs: `hosted/README.md` describes what Cloud serves through
+  the gateway unchanged: tool titles and annotations, and from
+  layer5io/meshery-cloud#6606 output schemas, cursor paging, structured tool errors (`code`, `message`, `httpStatus`,
+  `errorCode`, `retryAfterSeconds`, `retryAt`, `remedy`), the
+  `cloud://account/context` resource and the `draft-posts` and
+  `weekly-results` prompts. Cloud contract items 6 and 7 name the new
+  methods and the parity rule for counting them.
+- Hosted smoke: `tools/list` is read to its last page (following
+  `nextCursor`, at most 20 pages). New feature-detected checks
+  `*-tool-annotations`, `*-resources` and `*-prompts`: a Cloud that does
+  not serve titles and annotations is a named skip, and one that does not
+  advertise the `resources` or `prompts` capability is a named skip citing
+  layer5io/meshery-cloud#6606; once served, every tool needs a title and
+  annotations with `readOnlyHint` true on reads and not on writes,
+  `resources/list` and `prompts/list` must list something, and a prompt with
+  no required argument must answer.
+- Hosted gateway: Cloud's `403` `insufficient_scope` step-up challenge, which
+  every tool can now answer (layer5io/meshery-cloud#6604 gates reads by
+  scope), gets the same `resource_metadata` rewrite as a `401`: it names
+  this origin's RFC 9728 document for the path the client used (`/` or
+  `/mcp`), so a client that re-authorizes from it targets the public
+  resource, never Cloud's. `error`, `scope`, `error_description` and the
+  body are kept byte for byte; a Bearer challenge on any other answer gets
+  the same rewrite, and a `403` without one is untouched. The challenge is
+  now parsed as auth-params, so text inside a quoted value is never mistaken for `resource_metadata`, and a malformed
+  challenge is replaced rather than passed with a foreign URL.
+- Hosted smoke: `user-token-write-scope` also requires each write's `403`
+  challenge to name `resource_metadata` for this origin's `/mcp` document,
+  so the live run proves the rewrite end to end.
+- Hosted smoke: ready for Cloud gating reads by scope
+  (layer5io/meshery-cloud#6604). The test account registers its client with,
+  and asks for, `openid offline_access` plus the contract scope of each read
+  tool it calls, kept only where the authorization server's
+  `scopes_supported` lists it, and never a write scope. Consent is given for
+  exactly those scopes: a consent form or consent request listing another
+  set fails without consenting. A new `user-token-read-scopes` check passes
+  when every read scope was advertised, requested and granted, fails when
+  the grant drops one, and is a named skip naming each scope Cloud does not
+  advertise yet (production today), whose tools are called as before. A read
+  refused with `403 insufficient_scope` fails, naming the tool and the scope,
+  and whether the smoke had requested it. The write-scope check reads the
+  needed scope as the first one Cloud's step-up challenge names.
+- Hosted README: a Cloud contract item for scopes; the stale notes that the
+  signed-in smoke had not run in production and that each run leaves an
+  OAuth client are corrected (both run, and RFC 7592 cleanup deletes it).
+- Hosted tool contract: every operation in
+  `hosted/schemas/hosted-mcp-tools.json` names its own scope, reads included
+  (`content:read`, `connections:read`, `events:read`, `schedule:read`,
+  `account:read`), as Cloud's catalog does, plus a one-line summary. A new
+  machine schema, `hosted/schemas/hosted-mcp-tools.schema.json`, holds the
+  file's shape, and a read must name a `:read` scope and a write a `:write`
+  one. No tool, floor or scope changes for the existing tools.
+- Hosted smoke: the write-scope check derives each write tool's scope from
+  the contract instead of one `content:write` for all, and a `403` whose
+  challenge names another scope than the contract's fails, naming the tool.
+  With today's tools every message reads as before.
+- Docs: the tool tables and counts in the README (new `## Tools` section),
+  `llms-install.md`, the skill and `hosted/README.md` (new `## Tool floors`)
+  are generated from the contract by `make generate`, and `make check` fails
+  when they drift or when hand-written copy, the listing's long description
+  included, states a tool count or names a tool or scope the contract does
+  not serve. Fixed drift on master: the hosted README's "seven reads" and the
+  skill's frontmatter, which did not mention uploads.
+
 - Hosted smoke: `mcp-get-landing` and `mcp-get-landing-root` ignore a
   Cloudflare Insights beacon the blowhorn.ai zone may append to the HTML.
   The Worker's page still has no script, and the CSP still does not allow

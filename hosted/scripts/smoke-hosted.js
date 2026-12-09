@@ -19,12 +19,20 @@
  * registration, and, only when a token or the test account is in the
  * environment, the signed-in MCP path through the official SDK client,
  * including the getConnections statusSummary contract (blowhorn-mcp#70,
- * scripts/connections-summary.js). With the test account (and no MCP token)
+ * scripts/connections-summary.js), and, when Cloud serves them, tool titles
+ * and annotations held to the tool contract, resources/list and
+ * resources/templates/list, and prompts/list and prompts/get (feature
+ * detected from initialize's capabilities: a Cloud without them is a named
+ * skip, never a failure). With the test account (and no MCP token)
  * it signs in headlessly with authorization code + PKCE for the registered
  * client, catching the code on the loopback redirect, once for the /mcp
  * resource (the full signed-in checks on /mcp) and once for the root
  * resource (initialize and the exact tools/list on "/", the -root checks).
- * A check whose input is missing, or that
+ * The client registers with, and the test account asks for, openid
+ * offline_access plus the contract scope of each read tool the checks call,
+ * as far as the authorization server's scopes_supported lists it
+ * (scopePlan); consent is given for exactly those, and never for a write
+ * scope, so the write tools are still refused. A check whose input is missing, or that
  * needs a person (email verification, a Cloudflare challenge, a consent
  * page with no plain form), is skipped with the reason; any failure exits 1.
  *
@@ -49,7 +57,7 @@ import { DOCS_URL, LANDING_HEADERS, LOGO_SVG, REPO_URL, SITE_URL } from "../src/
 import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
-import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion, floorVersionRequiring } from "./hosted-tools.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, PLAN_GATED_TOOLS, SENSITIVE_TOOLS, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -98,6 +106,72 @@ const SUMMARY_BUG = "Cloud still counts every kind in statusSummary (blowhorn-mc
 /** Tried in order for the one read tools/call. */
 const READ_CALLS = ["getEvents", "listContentItems"];
 const ACCEPT = "application/json, text/event-stream";
+
+/** Always requested by the test account, as before Cloud gated reads: openid for the sign-in, offline_access for a refresh token. */
+export const BASE_SCOPES = Object.freeze(["openid", "offline_access"]);
+/**
+ * The read tools the signed-in checks may call. The test account asks for their scopes, from the
+ * contract. The write tools are called only to be refused, so their scopes are never asked for.
+ */
+export const READ_TOOLS_CALLED = Object.freeze([MEDIA_QUOTA_TOOL, CONNECTIONS_TOOL, ...READ_CALLS]);
+
+/**
+ * What the test account registers with and asks for at authorize, given the authorization server's
+ * `scopes_supported` (RFC 8414). Each read scope the called tools need (`wanted`, scope to tools, in
+ * first-seen order) is requested only when it is advertised: a scope off the registration allowlist
+ * refuses the registration, and a Cloud that does not advertise a read scope does not gate that read
+ * either. `unadvertised` lists the read scopes left out; with no `scopes_supported` at all every read
+ * scope is left out. `requested` is BASE_SCOPES plus the advertised read scopes.
+ */
+export function scopePlan(scopesSupported) {
+  const wanted = new Map();
+  for (const tool of READ_TOOLS_CALLED) wanted.set(scopeOf(tool), [...(wanted.get(scopeOf(tool)) ?? []), tool]);
+  const advertised = Array.isArray(scopesSupported) ? new Set(scopesSupported) : undefined;
+  const reads = [...wanted.keys()];
+  return {
+    wanted,
+    advertised: Boolean(advertised),
+    requested: Object.freeze([...BASE_SCOPES, ...reads.filter((s) => advertised?.has(s))]),
+    unadvertised: Object.freeze(reads.filter((s) => !advertised?.has(s))),
+  };
+}
+
+/** The run's scope plan (run() sets it from the issuer metadata), or the plan for a server that advertises nothing. Every step reads the same one, so the client registers with what the sign-in asks for. */
+const planOf = (ctx) => ctx.scopePlan ?? scopePlan(undefined);
+
+/** Whether a scope string (space separated) names `scope`. */
+const hasScope = (granted, scope) => typeof granted === "string" && granted.split(/\s+/).includes(scope);
+
+/**
+ * The scope="..." parameter of a WWW-Authenticate challenge, split on spaces, or null when it has none.
+ * Cloud names the scope the call needs first, then the scopes the token already holds (the MCP
+ * step-up challenge); an older Cloud named the needed scope alone. Either way the first is the one needed.
+ */
+const challengeScopes = (challenge) => {
+  const m = /\bscope="([^"]*)"/i.exec(challenge ?? "");
+  return m ? m[1].split(/\s+/).filter(Boolean) : null;
+};
+
+/** Whether a recorded tools/call answer (and the error the SDK threw for it) is an RFC 6750 403 insufficient_scope. */
+const insufficientScope = (answer, err) => answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));
+
+/**
+ * Why a read tools/call threw, naming the tool and its contract scope when Cloud refused it for scope.
+ * `requested` is the scope list the token was asked for (the test account), or undefined for a
+ * supplied token. Every refusal for scope fails: for a scope the smoke requested (Cloud or consent
+ * dropped it), for a scope the authorization server does not advertise (no client can register for
+ * it), and for a scope other than the contract's (the contract and Cloud's catalog disagree).
+ */
+export function readFailure(tool, err, answer, requested) {
+  if (!insufficientScope(answer, err)) return `tools/call ${tool} failed: ${err?.message ?? err}`;
+  const scope = scopeOf(tool);
+  const needed = challengeScopes(answer.challenge)?.[0];
+  const refused = `tools/call ${tool} was refused with 403 insufficient_scope`;
+  if (needed && needed !== scope) return `${refused} for scope "${needed}", but the contract says it needs ${scope}`;
+  if (!requested) return `${refused} for ${scope}: this token does not hold it`;
+  if (requested.includes(scope)) return `${refused} for ${scope}, which the smoke requested at registration and authorization`;
+  return `${refused} for ${scope}, which the authorization server does not advertise in scopes_supported, so no client can register for it`;
+}
 
 /** Environment names, first set wins. */
 export const ENV_NAMES = Object.freeze({
@@ -453,6 +527,8 @@ export async function checkRegistration(ctx, endpoint) {
     return;
   }
   const clientName = `${CLIENT_NAME_PREFIX} ${now().toISOString()}`;
+  // The client holds exactly what the test account will ask for: an authorize for a scope the client was not registered with is invalid_scope.
+  const scope = planOf(ctx).requested;
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -463,6 +539,7 @@ export async function checkRegistration(ctx, endpoint) {
       response_types: ["code"],
       token_endpoint_auth_method: "none",
       application_type: "native",
+      scope: scope.join(" "),
     }),
   });
   const doc = await readJson(res);
@@ -476,8 +553,11 @@ export async function checkRegistration(ctx, endpoint) {
     if (!doc.client_id) problems.push("no client_id");
     if (doc.token_endpoint_auth_method !== "none") problems.push(`token_endpoint_auth_method is ${doc.token_endpoint_auth_method}, not none`);
     if (doc.client_secret) problems.push("a client_secret was returned for a public client (redacted)");
+    // RFC 7591 section 3.2.1: the answer carries the registered metadata. A registered scope that drops one asked for would make that authorize fail.
+    const dropped = typeof doc.scope === "string" ? scope.filter((s) => !hasScope(doc.scope, s)) : [];
+    if (dropped.length) problems.push(`the registered scope "${doc.scope}" lacks ${dropped.join(", ")}`);
   }
-  const detail = `POST ${endpoint} ${res.status}${doc?.client_id ? ` client_id=${doc.client_id} token_endpoint_auth_method=${doc.token_endpoint_auth_method}` : ""} client_name="${clientName}"`;
+  const detail = `POST ${endpoint} ${res.status}${doc?.client_id ? ` client_id=${doc.client_id} token_endpoint_auth_method=${doc.token_endpoint_auth_method}` : ""} client_name="${clientName}" scope="${scope.join(" ")}"`;
   if (problems.length) report.fail("dcr", `${detail} (${problems.join("; ")})`);
   else report.pass("dcr", detail);
   if (!doc?.client_id) return undefined;
@@ -611,13 +691,17 @@ function parseAttrs(tag) {
 /**
  * The fields of a plain HTML consent form (POST, carries consent_challenge,
  * has an accept button), or undefined when the page has none: a JavaScript
- * widget cannot be completed here.
+ * widget cannot be completed here. Each `grant_scope` checkbox is a scope the
+ * page offers (`offered`); only those in `scopes` (the scopes the smoke
+ * requested) are granted, checked or not, so consent is given for exactly
+ * the requested scopes and never for one the page adds.
  */
-export function consentForm(html, pageUrl) {
+export function consentForm(html, pageUrl, scopes = []) {
   for (const m of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
     const form = parseAttrs(m[1]);
     if ((form.method ?? "get").toLowerCase() !== "post") continue;
     const fields = new URLSearchParams();
+    const offered = [];
     let accept;
     const controls = [...m[2].matchAll(/<input\b([^>]*)>/gi)].map(([, rest]) => [parseAttrs(rest), "text", ""]);
     for (const [, rest, text] of m[2].matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)) controls.push([parseAttrs(rest), "submit", text]);
@@ -626,13 +710,27 @@ export function consentForm(html, pageUrl) {
       if (!a.name) continue;
       if (type === "submit") {
         if (!accept && /accept|allow|approve|authori[sz]e|consent|yes/i.test(`${a.value ?? ""} ${text ?? ""}`)) accept = [a.name, a.value ?? ""];
-      } else if (type === "hidden" || type === "text" || (type === "checkbox" && ("checked" in a || a.name === "grant_scope"))) fields.append(a.name, a.value ?? "");
+      } else if (a.name === "grant_scope") {
+        offered.push(a.value ?? "");
+        if (scopes.includes(a.value)) fields.append(a.name, a.value);
+      } else if (type === "hidden" || type === "text" || (type === "checkbox" && "checked" in a)) fields.append(a.name, a.value ?? "");
     }
     if (!fields.has("consent_challenge") || !accept) continue;
     fields.append(...accept);
-    return { action: new URL(form.action || pageUrl.href, pageUrl), fields };
+    return { action: new URL(form.action || pageUrl.href, pageUrl), fields, offered };
   }
   return undefined;
+}
+
+/**
+ * How the scopes a consent page or Cloud's consent request lists differ from the ones the smoke
+ * requested, as one clause, or undefined when they are the same set.
+ */
+function scopeMismatch(listed, requested) {
+  const extra = listed.filter((s) => !requested.includes(s));
+  const missing = requested.filter((s) => !listed.includes(s));
+  const parts = [extra.length && `adds ${extra.join(", ")}, which the smoke did not request`, missing.length && `lacks ${missing.join(", ")}, which the smoke requested`].filter(Boolean);
+  return parts.length ? parts.join(" and ") : undefined;
 }
 
 /**
@@ -735,21 +833,61 @@ async function signIn(ctx, jar, flow, loginUrl) {
   return next;
 }
 
-/** Cloud's consent-request accept path (meshery/schemas oauth_consent_request). */
+/** Cloud's consent-request read and accept paths (meshery/schemas oauth_consent_request). */
+const CONSENT_REQUEST_PATH = "/api/identity/oauth/consent-requests";
 const CONSENT_ACCEPT_PATH = "/api/identity/oauth/consent-requests/accept";
+
+/**
+ * Reads the pending consent request (getOauthConsentRequest) and holds its
+ * requestedScopes to the scopes the smoke requested. Accept grants exactly
+ * requestedScopes, so this is what makes the accept grant exactly what the
+ * smoke asked for. A read that does not answer 200 with requestedScopes is not a failure here:
+ * the accept still grants only what the client requested, and the token's
+ * granted scope is checked after the exchange (user-token-read-scopes).
+ * Returns { scopes } (the request's scopes, or undefined when the read did
+ * not list them) to go on to the accept, or undefined after reporting a
+ * mismatch.
+ */
+async function readConsentRequest(ctx, jar, flow, challenge, where) {
+  const url = new URL(CONSENT_REQUEST_PATH, flow.origin);
+  url.searchParams.set("consentChallenge", challenge);
+  const res = await jar.fetch(url, { headers: { Accept: "application/json" } });
+  const doc = await readJson(res);
+  if (res.status !== 200 || !Array.isArray(doc?.requestedScopes)) {
+    ctx.report.note(`GET ${url.origin}${url.pathname} ${res.status} did not list the requested scopes; the accept grants what the client requested`);
+    return {};
+  }
+  const listed = doc.requestedScopes.filter((s) => typeof s === "string");
+  const mismatch = scopeMismatch(listed, flow.scopes);
+  if (mismatch) {
+    ctx.report.fail("user-consent", `the consent request at ${where} lists "${listed.join(" ")}", which ${mismatch}; consent was not given`);
+    return undefined;
+  }
+  return { scopes: listed };
+}
 
 /**
  * Accepts consent through a plain HTML form when the page has one, otherwise
  * through Cloud's consent-request API (the hosted page is a JavaScript widget
- * and the binding cookie /consent set is the only credential). Returns the
- * URL to continue at, or undefined after reporting why not.
+ * and the binding cookie /consent set is the only credential). Either way it
+ * consents to exactly the scopes the smoke requested (`flow.scopes`): a form
+ * whose scope checkboxes list another set, or a consent request whose
+ * requestedScopes do, fails and is not accepted. A consent page that lists
+ * more scopes than an earlier run's (a new read scope) is accepted as long as
+ * it lists exactly this run's. Returns the URL to continue at, or undefined
+ * after reporting why not.
  */
 async function giveConsent(ctx, jar, flow, page) {
   const where = `${page.url.origin}${page.url.pathname}`;
-  const form = consentForm(page.body, page.url);
+  const form = consentForm(page.body, page.url, flow.scopes);
   if (form) {
     if (form.action.origin !== flow.origin) {
       ctx.report.skip("user-consent", `the consent form at ${where} posts to ${form.action.origin}, not ${flow.origin}, and is not submitted; ${personStep(flow)}`);
+      return undefined;
+    }
+    const mismatch = form.offered.length ? scopeMismatch(form.offered, flow.scopes) : undefined;
+    if (mismatch) {
+      ctx.report.fail("user-consent", `the consent form at ${where} offers "${form.offered.join(" ")}", which ${mismatch}; consent was not given`);
       return undefined;
     }
     const res = await jar.fetch(form.action, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "text/html,application/json" }, body: form.fields.toString() });
@@ -763,7 +901,7 @@ async function giveConsent(ctx, jar, flow, page) {
       ctx.report.fail("user-consent", `POST ${form.action.origin}${form.action.pathname} ${res.status} (expected a redirect back to the authorization server)`);
       return undefined;
     }
-    ctx.report.pass("user-consent", `consent form at ${where} accepted: POST ${res.status}`);
+    ctx.report.pass("user-consent", `consent form at ${where} accepted: POST ${res.status} ${form.offered.length ? `granting scope "${form.fields.getAll("grant_scope").join(" ")}"` : "(the form lists no scopes; the authorization server grants what the client requested)"}`);
     return new URL(location, form.action);
   }
 
@@ -773,6 +911,8 @@ async function giveConsent(ctx, jar, flow, page) {
     ctx.report.skip("user-consent", `GET ${where} ${page.res.status} is a consent page with no plain HTML form and no consent_challenge; ${personStep(flow)}`);
     return undefined;
   }
+  const request = await readConsentRequest(ctx, jar, flow, challenge, where);
+  if (!request) return undefined;
   const accept = new URL(CONSENT_ACCEPT_PATH, flow.origin);
   const res = await jar.fetch(accept, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ consentChallenge: challenge }) });
   const text = await res.text();
@@ -799,7 +939,7 @@ async function giveConsent(ctx, jar, flow, page) {
     ctx.report.skip("user-consent", `${detail} redirectTo is at ${next.origin}, off ${flow.origin}, and is not followed; ${personStep(flow)}`);
     return undefined;
   }
-  ctx.report.pass("user-consent", `consent-request API at ${where} accepted: ${detail}`);
+  ctx.report.pass("user-consent", `consent-request API at ${where} accepted: ${detail}${request.scopes ? ` for requestedScopes "${request.scopes.join(" ")}"` : ""}`);
   return next;
 }
 
@@ -884,19 +1024,21 @@ export async function obtainUserToken(ctx, as, clientId, email, password, { reso
   const verifier = base64url(randomBytes(32));
   const state = base64url(randomBytes(16));
   secrets.add(verifier);
+  // The scopes the client was registered with (checkRegistration): the read scopes the checks need, as advertised.
+  const scopes = [...planOf(ctx).requested];
   const authorize = new URL(as.authorization_endpoint);
   for (const [k, v] of Object.entries({
     response_type: "code",
     client_id: clientId,
     redirect_uri: REDIRECT_URI,
-    scope: "openid offline_access",
+    scope: scopes.join(" "),
     resource,
     state,
     code_challenge: base64url(createHash("sha256").update(verifier).digest()),
     code_challenge_method: "S256",
   }))
     authorize.searchParams.set(k, v);
-  const flow = { authorize, origin, email, password };
+  const flow = { authorize, origin, email, password, scopes };
 
   let loopback;
   try {
@@ -906,7 +1048,7 @@ export async function obtainUserToken(ctx, as, clientId, email, password, { reso
     return undefined;
   }
   try {
-    report.note(`test account sign-in for ${email.value} (${email.name}): authorization code + PKCE S256, resource ${resource}, client_id ${clientId}`);
+    report.note(`test account sign-in for ${email.value} (${email.name}): authorization code + PKCE S256, resource ${resource}, scope "${scopes.join(" ")}", client_id ${clientId}`);
     const jar = new CookieJar(ctx);
     let hop = await browse(ctx, jar, flow, authorize);
     let signedIn = false;
@@ -1031,15 +1173,17 @@ function markedArguments(tool, organization) {
   return out;
 }
 
-/** Whether a granted scope string (space separated) names `scope`. */
-const hasScope = (granted, scope) => typeof granted === "string" && granted.split(/\s+/).includes(scope);
-
 /**
- * The token has no content:write, so every write tool Cloud lists at this version must be refused
- * with RFC 6750 403 insufficient_scope. Anything else, a success above all, fails.
+ * The token holds no write scope, so every write tool Cloud lists at this version must be refused
+ * with RFC 6750 403 insufficient_scope. Anything else, a success above all, fails. Each tool's scope
+ * is its own, from the contract; a challenge that names scopes must name that one first (the scopes
+ * the token holds follow it), which holds the contract's scope to Cloud's catalog. The challenge
+ * must name this origin's RFC 9728 document for `mcpPath` as resource_metadata (the Worker rewrites
+ * Cloud's), so a client that steps up from it re-authorizes for the public resource.
  */
-async function checkWriteScope(ctx, label, client, tools, seen, writeTools) {
+async function checkWriteScope(ctx, label, client, tools, seen, writeTools, mcpPath) {
   const { report, env } = ctx;
+  const wantMetadata = `resource_metadata="${ctx.base}${metadataPath(mcpPath)}"`;
   const name = `${label}-write-scope`;
   const problems = [];
   for (const toolName of writeTools) {
@@ -1052,16 +1196,19 @@ async function checkWriteScope(ctx, label, client, tools, seen, writeTools) {
     let why;
     try {
       const result = await client.callTool({ name: tool.name, arguments: markedArguments(tool, fromEnv(env, "organization")) });
-      why = result.isError ? "returned HTTP 200 with an isError result, not a 403" : `SUCCEEDED without ${WRITE_SCOPE}`;
+      why = result.isError ? "returned HTTP 200 with an isError result, not a 403" : `SUCCEEDED without ${scopeOf(tool.name)}`;
     } catch (err) {
       const answer = seen.at(-1);
-      const refused = answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));
+      const refused = insufficientScope(answer, err);
+      const needed = refused ? challengeScopes(answer.challenge)?.[0] : undefined;
       if (!refused) why = `failed: HTTP ${answer?.status ?? "(none)"} ${String(err?.message ?? err).slice(0, 160)}`;
+      else if (needed && needed !== scopeOf(tool.name)) why = `was refused for scope "${needed}", but the contract says it needs ${scopeOf(tool.name)}`;
+      else if (!answer.challenge.includes(wantMetadata)) why = `was refused, but its challenge lacks ${wantMetadata}: ${answer.challenge || "(no WWW-Authenticate)"}`;
     }
     if (why) problems.push(`tools/call ${tool.name} ${why} (expected 403 insufficient_scope)`);
   }
   if (problems.length) report.fail(name, problems.join("; "));
-  else report.pass(name, `tools/call ${writeTools.join(", ")} without ${WRITE_SCOPE} each refused with 403 insufficient_scope`);
+  else report.pass(name, `tools/call ${describeWithoutScope(writeTools)} each refused with 403 insufficient_scope`);
 }
 
 /** The JSON a tool result carries: structuredContent, else the first text block parsed as JSON. */
@@ -1073,6 +1220,33 @@ function toolPayload(result) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * What a tool error result says, for a failure line: Cloud's structured `code`, `httpStatus`, `errorCode`
+ * and the first 160 characters of `message` (McpToolError), or that it carried none. Cloud's messages are
+ * written for people and carry no secret; the report redacts the run's secrets from every line anyway.
+ */
+export function toolErrorDetail(result) {
+  const e = result?.structuredContent;
+  if (!e || typeof e !== "object" || typeof e.code !== "string") return "isError with no structured code";
+  const parts = [`code=${e.code}`, Number.isInteger(e.httpStatus) && `httpStatus=${e.httpStatus}`, typeof e.errorCode === "string" && `errorCode=${e.errorCode}`].filter(Boolean);
+  const message = typeof e.message === "string" ? `: ${e.message.slice(0, 160)}` : "";
+  return `isError ${parts.join(" ")}${message}`;
+}
+
+/**
+ * The skip reason when `result` is the plan_required tool error of a tool the contract marks planGated: the
+ * account's organization is on a plan without the feature, which is Cloud's correct answer, not a defect.
+ * Undefined for any other result, so every other error still fails.
+ */
+export function planGateSkip(toolName, result) {
+  const e = result?.isError ? result.structuredContent : undefined;
+  if (e?.code !== "plan_required" || !PLAN_GATED_TOOLS.includes(toolName)) return undefined;
+  const req = e.planRequirement ?? {};
+  const feature = req.featureTitle ?? req.feature ?? "a feature it needs";
+  const plans = Array.isArray(req.eligiblePlans) && req.eligiblePlans.length ? ` (plans that include it: ${req.eligiblePlans.join(", ")})` : "";
+  return `tools/call ${toolName} answered plan_required: this account's organization plan lacks ${feature}${plans}, and the contract marks ${toolName} planGated`;
 }
 
 /** The tool's own properties filled with `fields`, flat beside the organization selector. */
@@ -1089,7 +1263,7 @@ function toolInput(tool, organization, fields, probe) {
  * an array (empty, never null, when there is none): that array is the signal for whether this
  * account can upload. Only the count is printed. Returns { driveConnections } or undefined after failing.
  */
-async function checkMediaQuota(ctx, label, client, tools) {
+async function checkMediaQuota(ctx, label, callRead, tools) {
   const { report, env } = ctx;
   const name = `${label}-media-quota`;
   const tool = tools.find((t) => t.name === MEDIA_QUOTA_TOOL);
@@ -1105,24 +1279,24 @@ async function checkMediaQuota(ctx, label, client, tools) {
     return undefined;
   }
   const args = organization && tool.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {};
-  try {
-    const result = await client.callTool({ name: tool.name, arguments: args });
-    if (result.isError) {
-      report.fail(name, `tools/call ${tool.name} returned isError`);
-      return undefined;
-    }
-    const quota = toolPayload(result);
-    if (!quota || !Array.isArray(quota.driveConnections)) {
-      report.fail(name, `tools/call ${tool.name} 200 but driveConnections is ${JSON.stringify(quota?.driveConnections ?? null)}, not an array (empty when the caller has no Drive connection, never null)`);
-      return undefined;
-    }
-    const backends = Array.isArray(quota.backends) ? quota.backends.join(",") : "(none)";
-    report.pass(name, `tools/call ${tool.name} 200 backends=${backends} driveConnections=${quota.driveConnections.length}${quota.driveConnections.length ? "" : " (no Drive connection)"}`);
-    return { driveConnections: quota.driveConnections };
-  } catch (err) {
-    report.fail(name, `tools/call ${tool.name} failed: ${err?.message ?? err}`);
+  const { result, problem } = await callRead(tool.name, args);
+  const gated = problem ? undefined : planGateSkip(tool.name, result);
+  if (gated) {
+    report.skip(name, `${gated}; the quota and upload checks need it`);
     return undefined;
   }
+  if (problem || result.isError) {
+    report.fail(name, problem ?? `tools/call ${tool.name} returned ${toolErrorDetail(result)}`);
+    return undefined;
+  }
+  const quota = toolPayload(result);
+  if (!quota || !Array.isArray(quota.driveConnections)) {
+    report.fail(name, `tools/call ${tool.name} 200 but driveConnections is ${JSON.stringify(quota?.driveConnections ?? null)}, not an array (empty when the caller has no Drive connection, never null)`);
+    return undefined;
+  }
+  const backends = Array.isArray(quota.backends) ? quota.backends.join(",") : "(none)";
+  report.pass(name, `tools/call ${tool.name} 200 backends=${backends} driveConnections=${quota.driveConnections.length}${quota.driveConnections.length ? "" : " (no Drive connection)"}`);
+  return { driveConnections: quota.driveConnections };
 }
 
 /** The counts of a getConnections check as one line: counts only, never a connection id, name or token. */
@@ -1131,14 +1305,11 @@ function connectionsCounts(c) {
 }
 
 /** One getConnections call: { page } (the JSON payload) or { problem }. */
-async function callConnections(client, tool, args) {
-  try {
-    const result = await client.callTool({ name: tool.name, arguments: args });
-    if (result.isError) return { problem: `tools/call ${tool.name} returned isError` };
-    return { page: toolPayload(result) };
-  } catch (err) {
-    return { problem: `tools/call ${tool.name} failed: ${err?.message ?? err}` };
-  }
+async function callConnections(callRead, tool, args) {
+  const { result, problem } = await callRead(tool.name, args);
+  if (problem) return { problem };
+  if (result.isError) return { problem: `tools/call ${tool.name} returned ${toolErrorDetail(result)}` };
+  return { page: toolPayload(result) };
 }
 
 /** A filter input's value for the tool's own property schema: an array when the input is one, else a scalar. */
@@ -1162,7 +1333,7 @@ function unusedFilterValue(prop, used) {
  * counts other connections is the known Cloud defect: a named skip, so one Cloud bug does not block
  * unrelated releases. Any other shape, and an isError result, fails.
  */
-async function checkConnectionsSummary(ctx, label, client, tools) {
+async function checkConnectionsSummary(ctx, label, callRead, tools) {
   const { report, env } = ctx;
   const name = `${label}-connections-summary`;
   const filterChecks = ["kind", "status", "type"].map((f) => `${name}-${f}`);
@@ -1179,7 +1350,7 @@ async function checkConnectionsSummary(ctx, label, client, tools) {
   const base = { ...(organization && props.organizationId ? { organizationId: organization.value } : {}), ...(props.pageSize ? { pageSize: CONNECTIONS_PAGE_SIZE } : {}) };
   const sent = (args) => `tools/call ${tool.name} ${Object.entries(args).filter(([k]) => k !== "organizationId").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}`;
 
-  const unfiltered = await callConnections(client, tool, base);
+  const unfiltered = await callConnections(callRead, tool, base);
   let baseline;
   if (unfiltered.problem) {
     report.fail(name, unfiltered.problem);
@@ -1213,7 +1384,7 @@ async function checkConnectionsSummary(ctx, label, client, tools) {
       continue;
     }
     const args = { ...base, [input]: filterArgument(props[input], value) };
-    const answer = await callConnections(client, tool, args);
+    const answer = await callConnections(callRead, tool, args);
     if (answer.problem) {
       report.fail(check, answer.problem);
       continue;
@@ -1240,7 +1411,7 @@ const pixelPayload = () => ({
 });
 
 /**
- * A token that holds content:write on an account with no Drive connection: createMediaAsset, naming no
+ * A token that holds createMediaAsset's scope on an account with no Drive connection: createMediaAsset, naming no
  * connection, must answer 404 with meshery_cloud-3880 (no live Drive connection), and nothing is created.
  */
 async function checkMediaCreateWithoutDrive(ctx, label, client, tools, seen) {
@@ -1264,7 +1435,7 @@ async function checkMediaCreateWithoutDrive(ctx, label, client, tools, seen) {
 
 /**
  * The full upload: createMediaAsset, PUT the pixel to the Drive session URL (no Authorization header; Cloud
- * is not in the path), completeMediaAsset. It needs a Drive-connected account and a token with content:write;
+ * is not in the path), completeMediaAsset. It needs a Drive-connected account and a token with both tools' scopes;
  * with either missing it is a named skip. The session URL is a one-file bearer grant: it is added to the
  * redaction set and never printed. Nothing here signs in to Google or consents to Drive.
  */
@@ -1276,8 +1447,8 @@ async function checkMediaUpload(ctx, label, client, tools, quota) {
   else if (!quota.driveConnections.length) unmet.push("no Drive-connected test account (driveConnections is empty)");
   if (unmet.length) return report.skip(name, `full upload skipped: ${unmet.join("; ")}`);
   const create = tools.find((t) => t.name === MEDIA_CREATE_TOOL);
-  const complete = tools.find((t) => t.name === "completeMediaAsset");
-  if (!create || !complete) return report.fail(name, `${MEDIA_CREATE_TOOL} and completeMediaAsset must both be listed`);
+  const complete = tools.find((t) => t.name === MEDIA_COMPLETE_TOOL);
+  if (!create || !complete) return report.fail(name, `${MEDIA_CREATE_TOOL} and ${MEDIA_COMPLETE_TOOL} must both be listed`);
   const organization = fromEnv(env, "organization");
   const payload = pixelPayload();
   // Several Drive connections and none named is a 400: name the first of the caller's own.
@@ -1322,17 +1493,146 @@ async function checkMediaUpload(ctx, label, client, tools, quota) {
   }
 }
 
+/** The Cloud change that serves resources and prompts; a skip names it while the live Cloud lacks them. Tool titles and annotations are older. */
+export const SURFACE_CHANGE = "layer5io/meshery-cloud#6606";
+/** At most this many pages of one list method are followed, so a cursor that never ends cannot hang the smoke. */
+export const MAX_LIST_PAGES = 20;
+
+/**
+ * Every entry of a paged MCP list method: `page(cursor)` is one SDK list call, `key` the array in its
+ * result. Follows nextCursor (MCP pagination) until there is none. Throws when a page has no `key`
+ * array, a cursor repeats, or there are more than MAX_LIST_PAGES pages.
+ */
+export async function listAll(page, key) {
+  const items = [];
+  const seen = new Set();
+  let cursor;
+  for (let n = 0; n < MAX_LIST_PAGES; n++) {
+    const result = await page(cursor === undefined ? undefined : { cursor });
+    if (!Array.isArray(result?.[key])) throw new Error(`a page has no ${key} array`);
+    items.push(...result[key]);
+    cursor = result.nextCursor;
+    if (cursor === undefined || cursor === null || cursor === "") return items;
+    if (seen.has(cursor)) throw new Error(`nextCursor ${JSON.stringify(cursor)} repeats`);
+    seen.add(cursor);
+  }
+  throw new Error(`more than ${MAX_LIST_PAGES} pages`);
+}
+
+/**
+ * Tool titles and annotations, judged once Cloud serves them: `{ skip }` when no tool carries a title
+ * or annotations (Cloud has served both since early 2026-11, so a skip means a Cloud that dropped them), else `{ problems, detail }`. Once served, every tool
+ * must carry a non-empty `title` and an `annotations` object, a read in the tool contract must say
+ * `readOnlyHint: true`, and a write must not, and `destructiveHint: true` must be on exactly the
+ * contract's sensitive writes. A tool the contract does not name is the tools-list
+ * check's to report, so only its title and annotations are required here.
+ */
+export function judgeToolAnnotations(tools) {
+  const hasTitle = (t) => typeof t.title === "string" && t.title.trim() !== "";
+  const hasAnnotations = (t) => t.annotations !== null && typeof t.annotations === "object" && !Array.isArray(t.annotations);
+  if (!tools.some((t) => hasTitle(t) || hasAnnotations(t))) {
+    return { skip: "no tool carries a title or annotations: this Cloud does not serve them" };
+  }
+  const names = (pick) => tools.filter(pick).map((t) => t.name);
+  const noTitle = names((t) => !hasTitle(t));
+  const noAnnotations = names((t) => !hasAnnotations(t));
+  const known = (t) => TOOL_SCOPES[t.name] !== undefined && hasAnnotations(t);
+  const readNotMarked = names((t) => known(t) && !WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint !== true);
+  const writeMarkedRead = names((t) => known(t) && WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint === true);
+  const sensitiveNotMarked = names((t) => known(t) && SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint !== true);
+  const otherMarked = names((t) => known(t) && !SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint === true);
+  const plural = (list) => (list.length === 1 ? "" : "s");
+  const problems = [
+    noTitle.length && `no title on ${noTitle.join(",")}`,
+    noAnnotations.length && `no annotations on ${noAnnotations.join(",")}`,
+    readNotMarked.length && `readOnlyHint is not true on the read${plural(readNotMarked)} ${readNotMarked.join(",")}`,
+    writeMarkedRead.length && `readOnlyHint is true on the write${plural(writeMarkedRead)} ${writeMarkedRead.join(",")}`,
+    sensitiveNotMarked.length && `destructiveHint is not true on the sensitive write${plural(sensitiveNotMarked)} ${sensitiveNotMarked.join(",")}`,
+    otherMarked.length && `destructiveHint is true on ${otherMarked.join(",")}, which the contract does not mark sensitive`,
+  ].filter(Boolean);
+  return { problems, detail: `${tools.length} tools, each with a title and annotations; reads readOnlyHint true, writes not; destructiveHint true exactly on the sensitive writes` };
+}
+
+/** `${label}-tool-annotations`: judgeToolAnnotations on the tools/list answer. */
+function checkToolAnnotations(ctx, label, tools, at) {
+  const name = `${label}-tool-annotations`;
+  const judged = judgeToolAnnotations(tools);
+  if (judged.skip) return ctx.report.skip(name, `tools/list${at}: ${judged.skip}`);
+  if (judged.problems.length) return ctx.report.fail(name, `tools/list${at}: ${judged.problems.join("; ")}`);
+  ctx.report.pass(name, `tools/list${at}: ${judged.detail}`);
+}
+
+/**
+ * `${label}-resources` and `${label}-prompts`: feature detected from the capabilities initialize
+ * returned. A capability Cloud does not advertise is a named skip (a Cloud before SURFACE_CHANGE, as
+ * production may still be). An advertised one must answer: resources/list (every page) with at least
+ * one resource and resources/templates/list; prompts/list (every page) with at least one prompt, and
+ * prompts/get of the first prompt that needs no argument, with at least one message. No resource is
+ * read: a resources/read runs Cloud's API for the caller, spends its rate limit, and needs a scope
+ * the smoke does not ask for.
+ */
+async function checkResourcesAndPrompts(ctx, label, client, at) {
+  const { report } = ctx;
+  const capabilities = client.getServerCapabilities() ?? {};
+  const resources = `${label}-resources`;
+  if (!capabilities.resources) {
+    report.skip(resources, `initialize${at} advertises no resources capability: this Cloud does not serve resources yet (${SURFACE_CHANGE})`);
+  } else {
+    try {
+      const listed = await listAll((params) => client.listResources(params), "resources");
+      const templates = await listAll((params) => client.listResourceTemplates(params), "resourceTemplates");
+      const detail = `resources/list${at} 200 uris=${listed.map((r) => r.uri).join(",") || "(none)"}; resources/templates/list 200 templates=${templates.map((r) => r.uriTemplate).join(",") || "(none)"}`;
+      if (!listed.length) report.fail(resources, `${detail} (the resources capability is advertised but no resource is listed)`);
+      else report.pass(resources, detail);
+    } catch (err) {
+      report.fail(resources, `the resources capability is advertised but a list method failed${at}: ${err?.message ?? err}`);
+    }
+  }
+  const prompts = `${label}-prompts`;
+  if (!capabilities.prompts) {
+    report.skip(prompts, `initialize${at} advertises no prompts capability: this Cloud does not serve prompts yet (${SURFACE_CHANGE})`);
+    return;
+  }
+  let listed;
+  try {
+    listed = await listAll((params) => client.listPrompts(params), "prompts");
+  } catch (err) {
+    report.fail(prompts, `the prompts capability is advertised but prompts/list failed${at}: ${err?.message ?? err}`);
+    return;
+  }
+  const detail = `prompts/list${at} 200 prompts=${listed.map((p) => p.name).join(",") || "(none)"}`;
+  if (!listed.length) {
+    report.fail(prompts, `${detail} (the prompts capability is advertised but no prompt is listed)`);
+    return;
+  }
+  const bare = listed.find((p) => !(p.arguments ?? []).some((a) => a.required));
+  if (!bare) {
+    report.pass(prompts, `${detail}; every prompt needs an argument, so none is fetched`);
+    return;
+  }
+  try {
+    const got = await client.getPrompt({ name: bare.name });
+    if (!got.messages?.length) report.fail(prompts, `${detail}; prompts/get ${bare.name} answered no messages`);
+    else report.pass(prompts, `${detail}; prompts/get ${bare.name} 200 messages=${got.messages.length}`);
+  } catch (err) {
+    report.fail(prompts, `${detail}; prompts/get ${bare.name} failed: ${err?.message ?? err}`);
+  }
+}
+
 /**
  * initialize, tools/list and one read tools/call through the official SDK client with a static Bearer header.
- * tools/list must equal the exact set for the live Cloud version. `withoutWriteScope` says the token was
- * minted without content:write, so every write tool is also called and must be refused. `scope` is the
- * scope string the authorization server granted, when known: a token minted without content:write whose
- * granted scope names it fails, and its write tools are not called. `writeToken` declares a token supplied
- * with content:write: it is the only kind the media create and upload steps run for. `mcpPath` is the MCP
+ * tools/list (every page) must equal the exact set for the live Cloud version. Then, feature detected,
+ * the tools' titles and annotations, resources and prompts (checkToolAnnotations, checkResourcesAndPrompts). `withoutWriteScope` says the token was
+ * minted without any write scope, so every write tool is also called and must be refused. `scope` is the
+ * scope string the authorization server granted, when known: a token minted without write scopes whose
+ * granted scope names one fails, and its write tools are not called. `writeToken` declares a token supplied
+ * with the media writes' scopes: it is the only kind the media create and upload steps run for. `mcpPath` is the MCP
  * URL to connect to ("/mcp" by default, or "/", the root). `catalogOnly` stops after initialize and the
  * exact tools/list: the root pass checks that a root-audience token gets the same catalog, not every tool again.
+ * `requestedScopes` is the scope list the token was asked for (the test account); with it a read refused
+ * with 403 insufficient_scope says whether the smoke had requested that scope (readFailure).
  */
-export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope, writeToken = false, mcpPath = "/mcp", catalogOnly = false } = {}) {
+export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope, writeToken = false, mcpPath = "/mcp", catalogOnly = false, requestedScopes } = {}) {
   const { base, report, env } = ctx;
   const answers = [];
   const fetch = async (input, init) => {
@@ -1343,6 +1643,15 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     return res;
   };
   const client = new Client({ name: CLIENT_NAME_PREFIX, version: VERSION });
+  /** One read tools/call: { result } or { problem }, a refusal for scope named by tool and scope. */
+  const callRead = async (name, args) => {
+    answers.length = 0;
+    try {
+      return { result: await client.callTool({ name, arguments: args }) };
+    } catch (err) {
+      return { problem: readFailure(name, err, answers.at(-1), requestedScopes) };
+    }
+  };
   const transport = new StreamableHTTPClientTransport(new URL(mcpUrl(base, mcpPath)), { requestInit: { headers: { Authorization: `Bearer ${token}` } }, fetch });
   // The original /mcp lines stay as they were; another path names itself.
   const at = mcpPath === "/mcp" ? "" : ` on ${mcpPath}`;
@@ -1359,14 +1668,15 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
 
     let tools;
     try {
-      ({ tools } = await client.listTools());
+      // Every page: Cloud pages tools/list by cursor, so one page could miss tools.
+      tools = await listAll((params) => client.listTools(params), "tools");
     } catch (err) {
       report.fail(`${label}-tools-list`, `tools/list${at} failed: ${err?.message ?? err}`);
       return;
     }
     const names = tools.map((t) => t.name);
     const cloudVersion = await liveCloudVersion(ctx);
-    const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw);
+    const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw, names);
     const detail = `tools/list${at} 200 tools=${names.join(",")}`;
     if (expected.error) {
       report.fail(`${label}-tools-list`, `${detail} (cannot tell which tools to expect: ${expected.error})`);
@@ -1376,50 +1686,84 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     const extra = names.filter((n) => !expected.required.includes(n) && !expected.optional.includes(n));
     // Tools that take the organization selector must carry it: tenancy is Cloud's, chosen per call by the client.
     const selected = (n) => expected.required.includes(n) || expected.optional.includes(n);
-    const mustSelect = expected.floor ? (n) => selected(n) && (n === "getPlatformSessions" || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
+    const mustSelect = expected.floor ? (n) => selected(n) && (ORGANIZATION_SCOPED_READS.includes(n) || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
     const noSelector = tools.filter((t) => mustSelect(t.name) && !t.inputSchema?.properties?.organizationId).map((t) => t.name);
     const why = [missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean);
-    if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
-    else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
+    // Production's version picked the set. A staging version is a label that orders no builds, so the list picked it, and the line says which set that is.
+    const cloud = `Cloud ${ctx.cloud.kind} ${expected.version}`;
+    const set = setLabel(expected.floor);
+    const older = expected.floor !== NEWEST_FLOOR ? `, not the newest (${setLabel(NEWEST_FLOOR)})` : "";
+    const picked = expected.chosenBy !== "list" ? cloud : expected.matched ? `${cloud}: the list is the ${set} set${older}; a staging version orders no builds, so the list picks the set` : `${cloud}: the list is none of the recorded sets, compared here with the newest, ${set}; a staging version orders no builds, so the list must be one of them`;
+    if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; ${picked})`);
+    else report.pass(`${label}-tools-list`, `${detail} (${picked})`);
     if (catalogOnly) return;
+    // The contract recorded this floor as the next release, and production has reached it: the docs still call its tools arriving.
+    // After the catalog-only return on purpose: the root path checks only the catalog, so the /mcp run reports this once per token.
+    if (expected.released === false) report.fail(`${label}-floor-released`, `${cloud} has reached the ${set} floor, which hosted/schemas/hosted-mcp-tools.json still marks released: false, so the docs call its tools arriving with the next release: drop "released" from that floor, run make generate and commit`);
 
-    const overGranted = withoutWriteScope && hasScope(scope, WRITE_SCOPE);
+    checkToolAnnotations(ctx, label, tools, at);
+    await checkResourcesAndPrompts(ctx, label, client, at);
+
+    const overGranted = withoutWriteScope ? WRITE_SCOPES.filter((s) => hasScope(scope, s)) : [];
     const writeTools = WRITE_TOOLS.filter((n) => expected.required.includes(n));
-    if (overGranted) {
-      report.fail(`${label}-write-scope`, `the authorization server granted ${WRITE_SCOPE} to a token minted without it (granted scope: ${scope}); no write tool was called`);
+    if (overGranted.length) {
+      report.fail(`${label}-write-scope`, `the authorization server granted ${overGranted.join(", ")} to a token minted without ${overGranted.length === 1 ? "it" : "them"} (granted scope: ${scope}); no write tool was called`);
     } else if (withoutWriteScope) {
-      if (writeTools.length) await checkWriteScope(ctx, label, client, tools, answers, writeTools);
-      else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${floorVersionRequiring(ctx.cloud.kind, WRITE_TOOLS[0])}; no write tools to refuse`);
+      if (writeTools.length) await checkWriteScope(ctx, label, client, tools, answers, writeTools, mcpPath);
+      else if (expected.chosenBy === "list") report.skip(`${label}-write-scope`, `${cloud} lists the ${set} set, which has no write tools to refuse`);
+      else report.skip(`${label}-write-scope`, `${cloud} is below the write-tool floor ${floorVersionRequiring(WRITE_TOOLS[0])}; no write tools to refuse`);
     } else if (writeToken) {
-      report.skip(`${label}-write-scope`, `this is the supplied ${WRITE_SCOPE} token, so a write tool is not refused; the media steps below use it`);
+      report.skip(`${label}-write-scope`, `this is the supplied ${MEDIA_WRITE_SCOPES} token, so a write tool is not refused; the media steps below use it`);
     } else {
-      report.skip(`${label}-write-scope`, `this token's scopes are not known to be without ${WRITE_SCOPE}; only the test-account sign-in is checked`);
+      report.skip(`${label}-write-scope`, `this token's scopes are not known to be without ${WRITE_SCOPES.join(", ")}; only the test-account sign-in is checked`);
     }
 
     // The media floor: the quota says whether this account has a Drive connection, which decides what the create and upload can do.
     if (expected.required.includes(MEDIA_QUOTA_TOOL)) {
-      const quota = await checkMediaQuota(ctx, label, client, tools);
+      const quota = await checkMediaQuota(ctx, label, callRead, tools);
       if (writeToken && quota && !quota.driveConnections.length) await checkMediaCreateWithoutDrive(ctx, label, client, tools, answers);
       if (writeToken) await checkMediaUpload(ctx, label, client, tools, quota);
     }
 
-    if (names.includes(CONNECTIONS_TOOL)) await checkConnectionsSummary(ctx, label, client, tools);
+    if (names.includes(CONNECTIONS_TOOL)) await checkConnectionsSummary(ctx, label, callRead, tools);
 
     const call = readCall(tools, fromEnv(env, "organization"));
     if (call.skip) {
       report.skip(`${label}-tools-call`, call.skip);
       return;
     }
-    try {
-      const result = await client.callTool({ name: call.name, arguments: call.arguments });
-      if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned isError`);
-      else report.pass(`${label}-tools-call`, `tools/call ${call.name} 200`);
-    } catch (err) {
-      report.fail(`${label}-tools-call`, `tools/call ${call.name} failed: ${err?.message ?? err}`);
-    }
+    const { result, problem } = await callRead(call.name, call.arguments);
+    if (problem) report.fail(`${label}-tools-call`, problem);
+    else if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned ${toolErrorDetail(result)}`);
+    else report.pass(`${label}-tools-call`, `tools/call ${call.name} 200`);
   } finally {
     await client.close().catch(() => {});
   }
+}
+
+/**
+ * `user-token-read-scopes`: what the test-account token was asked for and granted, against the read
+ * scopes the checks need (scopePlan). A granted scope (the token answer's `scope`) that lacks one the
+ * smoke requested fails: consent or the authorization server dropped it. A read scope the
+ * authorization server does not advertise was not requested, and its tools are called without it, as
+ * before Cloud required a read scope: a named skip, not a failure, so a Cloud without the read scopes
+ * (or without `scopes_supported`) still passes. If that Cloud does refuse such a read, the read's own
+ * check fails (readFailure).
+ */
+export function checkReadScopes(ctx, granted) {
+  const plan = planOf(ctx);
+  const name = "user-token-read-scopes";
+  const requested = plan.requested.join(" ");
+  const dropped = typeof granted === "string" ? plan.requested.filter((s) => !hasScope(granted, s)) : [];
+  if (dropped.length) return ctx.report.fail(name, `requested "${requested}" but the token was granted "${granted}", which lacks ${dropped.join(", ")}`);
+  const grantedNote = typeof granted === "string" ? `granted "${granted}"` : "the token answer names no granted scope";
+  if (typeof granted !== "string") return ctx.report.skip(name, `requested "${requested}", but ${grantedNote}, so the grant cannot be held to the request; a read refused for its scope still fails`);
+  if (plan.unadvertised.length) {
+    const left = plan.unadvertised.map((s) => `${s} (${plan.wanted.get(s).join(", ")})`).join(", ");
+    const why = plan.advertised ? "not in the authorization server's scopes_supported" : "not requested: the authorization server metadata has no scopes_supported";
+    return ctx.report.skip(name, `${left} ${plan.unadvertised.length === 1 ? "is" : "are"} ${why}, so those tools are called without it, as before Cloud required a read scope; requested "${requested}", ${grantedNote}`);
+  }
+  ctx.report.pass(name, `requested "${requested}", ${grantedNote}: every read scope the checks need (${[...plan.wanted.keys()].join(", ")})`);
 }
 
 /**
@@ -1539,6 +1883,8 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
 
   const issuer = await step("prm", () => checkProtectedResource(ctx));
   const as = await step("as-metadata", () => checkAuthorizationServer(ctx, issuer));
+  // The scopes the client registers with and the test account asks for: the read tools' scopes the authorization server advertises.
+  ctx.scopePlan = scopePlan(as?.scopes_supported);
   await step("healthz", () => checkHealth(ctx));
   await step("mcp-401", () => checkUnauthenticated(ctx));
   await step("mcp-landing", () => checkLanding(ctx));
@@ -1552,7 +1898,7 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
     report.skip("mcp-token", `MCP OAuth token path skipped: ${ENV_NAMES.mcpToken.join(" and ")} are unset (need a user token bound to aud ${base}/mcp)`);
   }
   if (writeToken) {
-    report.note(`write token path: ${writeToken.name} (declared to hold ${WRITE_SCOPE}; runs the media create and upload steps)`);
+    report.note(`write token path: ${writeToken.name} (declared to hold ${MEDIA_WRITE_SCOPES}; runs the media create and upload steps)`);
     await step("write-token", () => checkSignedIn(ctx, "write-token", writeToken.value, { writeToken: true }));
   }
   const issuerOrigin = as?.authorization_endpoint ? new URL(as.authorization_endpoint).origin : undefined;
@@ -1575,7 +1921,8 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   else {
     userToken = await step("user-token", () => obtainUserToken(ctx, as, registered.clientId, email, password));
     if (userToken) {
-      await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true, scope: ctx.scopes?.get(userToken) }));
+      await step("user-token-read-scopes", () => checkReadScopes(ctx, ctx.scopes?.get(userToken)));
+      await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true, scope: ctx.scopes?.get(userToken), requestedScopes: ctx.scopePlan.requested }));
       // The root URL is the public one: a token for the root resource must get the same catalog on "/".
       await step("user-token-root", () => checkRootSignedIn(ctx, as, registered.clientId, email, password));
     }
@@ -1617,7 +1964,7 @@ servers and registers one OAuth client named "${CLIENT_NAME_PREFIX} <UTC time>".
 
   --base URL                     origin to test (default ${PUBLIC_ORIGIN}, or SMOKE_HOSTED_BASE)
   SMOKE_HOSTED_TOKEN             MCP OAuth user token for aud <base>/mcp (or BLOWHORN_MCP_TOKEN)
-  SMOKE_HOSTED_WRITE_TOKEN       optional token holding content:write: runs the media create and upload steps
+  SMOKE_HOSTED_WRITE_TOKEN       optional token holding ${MEDIA_WRITE_SCOPES}: runs the media create and upload steps
   BLOWHORN_CLOUD_TOKEN           legacy Cloud API token, checked as its own path
   SMOKE_HOSTED_WRONG_AUD_TOKEN   a token for another audience, must be refused
   SMOKE_HOSTED_ORGANIZATION_ID   organizationId for the read tools/call (or BLOWHORN_CLOUD_ORGANIZATION)

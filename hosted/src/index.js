@@ -14,8 +14,9 @@
  * each is its own protected resource. Cloud owns token validation (it accepts
  * both resources as audiences) and the tools. The Worker serves one RFC 9728
  * document per path locally (src/metadata.js) pointing at Cloud's Blowhorn
- * issuer, and rewrites Cloud's 401 WWW-Authenticate so resource_metadata
- * names this origin's document for the path the client used. Nothing here
+ * issuer, and rewrites the WWW-Authenticate of Cloud's 401 and 403
+ * insufficient_scope challenges so resource_metadata names this origin's
+ * document for the path the client used. Nothing here
  * knows what a valid token is.
  *
  * What the Worker itself keeps, because it is the only browser-facing edge
@@ -23,13 +24,14 @@
  *  - the Origin allowlist on "/" and "/mcp" (public metadata, the OpenAI
  *    apps challenge and the browser landing page are the exceptions),
  *  - the per-address rate limit on every request it would carry, and the
- *    per-caller limit on a tools/call (src/ratelimit.js, one Durable Object,
- *    exported below; a missing binding fails closed),
+ *    per-caller limit on each message that makes Cloud call its API for the
+ *    caller, a tools/call or a resources/read (src/ratelimit.js, one Durable
+ *    Object, exported below; a missing binding fails closed),
  *  - a 1 MB request body bound and one JSON-RPC message per POST.
  */
 import { bearerToken } from "./auth.js";
 import { isBrowserNavigation, landingResponse } from "./landing.js";
-import { protectedResourceMetadata, publicChallenge } from "./metadata.js";
+import { protectedResourceMetadata, publicChallenge, rewritesChallenge } from "./metadata.js";
 import { BodyTimeoutError, MAX_REQUEST_BYTES, REQUEST_HEADERS, ROUTES, UPSTREAM_MCP_PATH, VERSION, cloudBase, deployment, failureResponse, forward, forwardHeaders, readBounded, returnHeaders } from "./proxy.js";
 import { MAX_CLASSIFY_BYTES, messageId, orgRequiredBody, orgRequiredResult, parseJson, peek, worthReading } from "./orgrequired.js";
 import { RateLimiter, addressKey, callerKey, refusal, refuses, unavailable } from "./ratelimit.js";
@@ -75,10 +77,32 @@ function log(fields) {
   console.log(JSON.stringify(fields));
 }
 
-/** Whether a parsed JSON-RPC message is a tools/call. Keys are matched without case, as lenient decoders do, so no spelling slips past the caller limit. */
-function isToolsCall(message) {
+/**
+ * The JSON-RPC methods that spend the per-caller limit: each makes Cloud call its own API for
+ * the caller. A tools/call runs one Cloud route; a resources/read runs one or more (Cloud reads
+ * cloud://account/context through the same in-process dispatch as a tool). initialize,
+ * notifications, ping, every list method and prompts/get call nothing and stay free.
+ */
+const CALLER_METHODS = Object.freeze(["tools/call", "resources/read"]);
+
+/**
+ * Whether a parsed JSON-RPC message names `method`. Keys are matched without case, as lenient
+ * decoders do (Go's encoding/json among them), and any spelling that names it counts, so no
+ * spelling or duplicate key slips past the caller limit.
+ */
+function namesMethod(message, method) {
   if (!message || typeof message !== "object" || Array.isArray(message)) return false;
-  return Object.entries(message).some(([key, value]) => key.toLowerCase() === "method" && value === "tools/call");
+  return Object.entries(message).some(([key, value]) => key.toLowerCase() === "method" && value === method);
+}
+
+/** Whether a parsed JSON-RPC message is a tools/call. */
+function isToolsCall(message) {
+  return namesMethod(message, "tools/call");
+}
+
+/** The method a parsed JSON-RPC message names that spends the caller limit, else null. */
+function callerMethod(message) {
+  return CALLER_METHODS.find((method) => namesMethod(message, method)) ?? null;
 }
 
 /**
@@ -99,7 +123,7 @@ function toolsCallOf(request, body) {
 /**
  * Carries the request to Cloud's /mcp and returns its answer, or the
  * failure's response. `route` is the MCP route the client used; its
- * `resource` picks the metadata a rewritten 401 challenge names.
+ * `resource` picks the metadata a rewritten 401 or 403 challenge names.
  */
 async function carry({ env, base, request, headers, body, cors, route }) {
   const result = await forward({ base, path: UPSTREAM_MCP_PATH, method: request.method, headers, body });
@@ -113,7 +137,9 @@ async function carry({ env, base, request, headers, body, cors, route }) {
   // Cloud's organization-selection-required answer (HTTP 409 with a conforming body, never a
   // 401) becomes a tool error on a tools/call (src/orgrequired.js), keyed on Cloud's code and
   // shape, never on message text. Only a 409 or 401 answer to a tools/call is read; all else,
-  // a 200 tool result included, streams through unread.
+  // a 200 tool result included, streams through unread. A resources/read is not mapped: Cloud
+  // answers a missing organization inside the resource (HTTP 200, under `unavailable`, naming
+  // the ?organizationId= form), and a tool error is not a resources/read result.
   const call = route.kind === "mcp" ? toolsCallOf(request, body) : null;
   if (call && worthReading(upstream)) {
     let seen;
@@ -141,9 +167,11 @@ async function carry({ env, base, request, headers, body, cors, route }) {
       return new Response(orgRequiredResult(messageId(call), doc), { status: 200, headers: out });
     }
   }
-  // Point clients at this origin's RFC 9728 document for the path they used, not Cloud's tenant host string.
-  if (route.kind === "mcp" && upstream.status === 401) {
-    out.set("WWW-Authenticate", publicChallenge(upstream.headers.get("WWW-Authenticate"), route.resource, env));
+  // Point clients at this origin's RFC 9728 document for the path they used, not Cloud's tenant host
+  // string: on a 401 and on a 403 insufficient_scope step-up, so re-authorization targets the public resource.
+  const challenge = upstream.headers.get("WWW-Authenticate");
+  if (route.kind === "mcp" && rewritesChallenge(upstream.status, challenge)) {
+    out.set("WWW-Authenticate", publicChallenge(challenge, route.resource, env));
   }
   for (const [k, v] of Object.entries(cors)) out.set(k, v);
   return new Response(request.method === "HEAD" ? null : answer, { status: upstream.status, headers: out });
@@ -182,7 +210,7 @@ async function mcp(request, env, origin, route) {
   if (request.method === "POST") {
     // Read once, bounded, and sent on as the same bytes. A request without a Bearer token is
     // Cloud's to challenge, so its body is not looked at. With one, the body must be one
-    // JSON-RPC message: a batch could hide any number of tools/call from the caller limit.
+    // JSON-RPC message: a batch could hide any number of counted calls from the caller limit.
     try {
       body = await readBounded(request, MAX_REQUEST_BYTES);
     } catch (err) {
@@ -200,15 +228,17 @@ async function mcp(request, env, origin, route) {
         return rpcError(400, -32700, "Parse error: Invalid JSON", cors);
       }
       if (Array.isArray(message)) return rpcError(400, -32600, "Invalid Request: JSON-RPC batches are not supported; send one message per POST.", cors);
-      // Only tools/call counts per caller, so a client's initialize, notifications,
-      // tools/list and ping never spend its calls. Keyed by the token's hash, never the token.
-      if (isToolsCall(message)) {
+      // Only a tools/call or a resources/read counts per caller (CALLER_METHODS), so a
+      // client's initialize, notifications, list methods, prompts/get and ping never spend
+      // its calls. Keyed by the token's hash, never the token.
+      const counted = callerMethod(message);
+      if (counted) {
         const caller = await callerKey(token);
         const callerLimit = await refuses(env, "caller", caller);
         if (callerLimit.unavailable) return unavailable(cors);
         if (callerLimit.refused) {
-          log({ outcome: "rate_limited", limit: "caller", caller: caller.slice(0, 8) });
-          return refusal("caller", cors, message.id, callerLimit.retryAfter);
+          log({ outcome: "rate_limited", limit: "caller", method: counted, caller: caller.slice(0, 8) });
+          return refusal("caller", cors, messageId(message), callerLimit.retryAfter);
         }
       }
     }

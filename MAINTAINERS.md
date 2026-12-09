@@ -124,7 +124,8 @@ can publish.
    create tag `vX.Y.Z` and its GitHub release with `gh`) and then
    `make publish`, which starts `publish.yml` with `version` and
    `min_cloud_version`. `MIN_CLOUD_VERSION` is required; there is no default.
-   Optional: `MIN_STAGING_CLOUD_VERSION` for staging Cloud.
+   Staging takes no minimum: its version is a label that orders no builds,
+   so the signed-in smoke checks what staging's `tools/list` serves instead.
 6. Follow the run (`gh run watch --repo blowhorn-ai/blowhorn-mcp`). A
    maintainer may need to approve the `npm` environment. The workflow
    fails unless it runs from `master` and the version is plain `X.Y.Z`.
@@ -186,6 +187,32 @@ The private Blowhorn repo mounts this repo as a git submodule at
 `release/npm/blowhorn-mcp/lib/launcher-common.js`. After changing `lib/`
 here, bump that submodule there and run blowhorn-axi's tests. Keep
 `lib/launcher-common.js`'s exported API stable: add, never change.
+
+## Tool contract
+
+`hosted/schemas/hosted-mcp-tools.json` is the one place that says which
+tools the hosted server lists, from which Cloud version, and for each its
+access (Read, Write, or Sensitive write when `sensitive`), scope, plan gate
+(`planGated`) and summary. When Cloud adds or changes a tool, update that
+file first from Cloud's `server/mcp/catalog.json` and the Plan gate column of
+Cloud's `docs/reference/hosted-mcp-oauth.md`, add or extend its floor (with
+`released: false` while the tool is merged in Cloud but not in a production
+release; see [Tool floors](hosted/README.md#tool-floors)), then run
+`make generate`. That rewrites every tool table and count: the summary and
+Tools table in `README.md`, the summary in `llms-install.md`, the table in
+`skills/blowhorn/SKILL.md` and the floors table in `hosted/README.md`.
+
+Then read the hand-written copy around those regions, the skill's workflows
+and error recovery included, and `listing/listing.json`'s
+`longDescription`, and change what the new tool makes untrue. `make check`
+fails when that copy states a tool count or names a tool or scope the
+contract does not list, and `make hosted-check` holds the file to its own
+rules. The hosted smoke holds the live `tools/list` names and annotations to
+the file, and fails (`*-floor-released`) when production reaches a floor
+still marked `released: false`: drop the field, run `make generate` and
+commit. The public docs site's reference and how-to pages live in another
+repository and are not held from here: change them in the same piece of
+work.
 
 ## Vendored schemas
 
