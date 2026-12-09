@@ -2,6 +2,9 @@
 
 Notes for coding agents working in this repo.
 
+- **Vision**: `VISION.md` is the acceptance policy for this repo. Read it
+  before a change that widens the edge, adds a tool or changes sign-in, and
+  hold the change to its "aligns" and "resisted" tests.
 - **Generated files**: `server.json`, `.claude-plugin/plugin.json`,
   `.claude-plugin/marketplace.json`, `.mcp.json`, `.cursor-plugin/plugin.json`,
   `.cursor-plugin/mcp.json`, `mcp.json`, `plugin.json`, `.github/plugin/marketplace.json`,
