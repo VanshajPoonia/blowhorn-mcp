@@ -6,7 +6,11 @@
  * something the contract (meshery/schemas docs/mcp-operation-contract.md) does
  * not: a tool in a floor must be an operation Cloud serves, a contract-only
  * operation (served: false) is never required or optional, and the floors rise
- * together on production and on staging. The shape comes first, from
+ * on production, a read is never sensitive, and only the highest floor may be
+ * unreleased (`released: false`, the set the next Cloud release carries).
+ * Floors record production only: a staging version is a label
+ * (the pull request a build previews, a release name or latest) that orders no
+ * builds, so the schema refuses a floor's `staging` key. The shape comes first, from
  * schemas/hosted-mcp-tools.schema.json; the rules below are what a schema
  * cannot say.
  */
@@ -14,7 +18,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Validator } from "@cfworker/json-schema";
-import { compareCloudVersion, parseCloudVersion } from "./check-cloud-version.js";
+import { compareCloudVersion, parseProductionVersion } from "./check-cloud-version.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** The machine schema of schemas/hosted-mcp-tools.json. */
@@ -39,7 +43,12 @@ export function toolsContractProblems(contract) {
     if (ops.has(op.name)) problems.push(`operation ${op.name} is listed twice`);
     ops.set(op.name, op);
     if (!op.scope?.endsWith(`:${op.access}`)) problems.push(`${op.access} operation ${op.name} names scope ${JSON.stringify(op.scope)}, not a :${op.access} scope`);
+    if (op.access === "read" && op.sensitive) problems.push(`read operation ${op.name} is sensitive: only a write can end or withdraw something`);
   }
+  // Only the floor the next Cloud release carries may be unreleased, and it is the highest: every floor below it is live in production.
+  (contract.floors ?? []).forEach((f, i, all) => {
+    if (f.released === false && i !== all.length - 1) problems.push(`floor ${f.name} says released: false, but only the highest floor (${all.at(-1).name}) may: a floor below it is already live in production`);
+  });
   const sets = [["belowFloor", contract.belowFloor], ...(contract.floors ?? []).map((f) => [`floor ${f.name}`, f])];
   for (const [label, set] of sets) {
     if (!set) {
@@ -67,13 +76,11 @@ export function toolsContractProblems(contract) {
   }
   for (let i = 0; i < floors.length; i++) {
     const f = floors[i];
-    for (const kind of ["production", "staging"]) {
-      const v = parseCloudVersion(kind, f[kind]);
-      if (!v || !v.every(Number.isFinite)) problems.push(`floor ${f.name} has no numeric ${kind} version (${JSON.stringify(f[kind])})`);
-      else if (i > 0) {
-        const before = parseCloudVersion(kind, floors[i - 1][kind]);
-        if (before && compareCloudVersion(v, before) <= 0) problems.push(`floor ${f.name} ${kind} ${f[kind]} is not above the floor before it (${floors[i - 1][kind]})`);
-      }
+    const v = parseProductionVersion(f.production);
+    if (!v) problems.push(`floor ${f.name} has no numeric production version (${JSON.stringify(f.production)})`);
+    else if (i > 0) {
+      const before = parseProductionVersion(floors[i - 1].production);
+      if (before && compareCloudVersion(v, before) <= 0) problems.push(`floor ${f.name} production ${f.production} is not above the floor before it (${floors[i - 1].production})`);
     }
     const previous = i === 0 ? contract.belowFloor : floors[i - 1];
     if (previous) {

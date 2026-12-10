@@ -57,7 +57,7 @@ import { DOCS_URL, LANDING_HEADERS, LOGO_SVG, REPO_URL, SITE_URL } from "../src/
 import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
-import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf } from "./hosted-tools.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_COMPLETE_TOOL, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, MEDIA_WRITE_SCOPES, PLAN_GATED_TOOLS, SENSITIVE_TOOLS, TOOL_SCOPES, WRITE_SCOPES, WRITE_TOOLS, NEWEST_FLOOR, ORGANIZATION_SCOPED_READS, describeWithoutScope, expectedToolsForCloudVersion, floorVersionRequiring, scopeOf, setLabel } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -1222,6 +1222,33 @@ function toolPayload(result) {
   }
 }
 
+/**
+ * What a tool error result says, for a failure line: Cloud's structured `code`, `httpStatus`, `errorCode`
+ * and the first 160 characters of `message` (McpToolError), or that it carried none. Cloud's messages are
+ * written for people and carry no secret; the report redacts the run's secrets from every line anyway.
+ */
+export function toolErrorDetail(result) {
+  const e = result?.structuredContent;
+  if (!e || typeof e !== "object" || typeof e.code !== "string") return "isError with no structured code";
+  const parts = [`code=${e.code}`, Number.isInteger(e.httpStatus) && `httpStatus=${e.httpStatus}`, typeof e.errorCode === "string" && `errorCode=${e.errorCode}`].filter(Boolean);
+  const message = typeof e.message === "string" ? `: ${e.message.slice(0, 160)}` : "";
+  return `isError ${parts.join(" ")}${message}`;
+}
+
+/**
+ * The skip reason when `result` is the plan_required tool error of a tool the contract marks planGated: the
+ * account's organization is on a plan without the feature, which is Cloud's correct answer, not a defect.
+ * Undefined for any other result, so every other error still fails.
+ */
+export function planGateSkip(toolName, result) {
+  const e = result?.isError ? result.structuredContent : undefined;
+  if (e?.code !== "plan_required" || !PLAN_GATED_TOOLS.includes(toolName)) return undefined;
+  const req = e.planRequirement ?? {};
+  const feature = req.featureTitle ?? req.feature ?? "a feature it needs";
+  const plans = Array.isArray(req.eligiblePlans) && req.eligiblePlans.length ? ` (plans that include it: ${req.eligiblePlans.join(", ")})` : "";
+  return `tools/call ${toolName} answered plan_required: this account's organization plan lacks ${feature}${plans}, and the contract marks ${toolName} planGated`;
+}
+
 /** The tool's own properties filled with `fields`, flat beside the organization selector. */
 function toolInput(tool, organization, fields, probe) {
   const props = tool.inputSchema?.properties ?? {};
@@ -1253,8 +1280,13 @@ async function checkMediaQuota(ctx, label, callRead, tools) {
   }
   const args = organization && tool.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {};
   const { result, problem } = await callRead(tool.name, args);
+  const gated = problem ? undefined : planGateSkip(tool.name, result);
+  if (gated) {
+    report.skip(name, `${gated}; the quota and upload checks need it`);
+    return undefined;
+  }
   if (problem || result.isError) {
-    report.fail(name, problem ?? `tools/call ${tool.name} returned isError`);
+    report.fail(name, problem ?? `tools/call ${tool.name} returned ${toolErrorDetail(result)}`);
     return undefined;
   }
   const quota = toolPayload(result);
@@ -1276,7 +1308,7 @@ function connectionsCounts(c) {
 async function callConnections(callRead, tool, args) {
   const { result, problem } = await callRead(tool.name, args);
   if (problem) return { problem };
-  if (result.isError) return { problem: `tools/call ${tool.name} returned isError` };
+  if (result.isError) return { problem: `tools/call ${tool.name} returned ${toolErrorDetail(result)}` };
   return { page: toolPayload(result) };
 }
 
@@ -1491,7 +1523,8 @@ export async function listAll(page, key) {
  * Tool titles and annotations, judged once Cloud serves them: `{ skip }` when no tool carries a title
  * or annotations (Cloud has served both since early 2026-11, so a skip means a Cloud that dropped them), else `{ problems, detail }`. Once served, every tool
  * must carry a non-empty `title` and an `annotations` object, a read in the tool contract must say
- * `readOnlyHint: true`, and a write must not. A tool the contract does not name is the tools-list
+ * `readOnlyHint: true`, and a write must not, and `destructiveHint: true` must be on exactly the
+ * contract's sensitive writes. A tool the contract does not name is the tools-list
  * check's to report, so only its title and annotations are required here.
  */
 export function judgeToolAnnotations(tools) {
@@ -1506,13 +1539,18 @@ export function judgeToolAnnotations(tools) {
   const known = (t) => TOOL_SCOPES[t.name] !== undefined && hasAnnotations(t);
   const readNotMarked = names((t) => known(t) && !WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint !== true);
   const writeMarkedRead = names((t) => known(t) && WRITE_TOOLS.includes(t.name) && t.annotations.readOnlyHint === true);
+  const sensitiveNotMarked = names((t) => known(t) && SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint !== true);
+  const otherMarked = names((t) => known(t) && !SENSITIVE_TOOLS.includes(t.name) && t.annotations.destructiveHint === true);
+  const plural = (list) => (list.length === 1 ? "" : "s");
   const problems = [
     noTitle.length && `no title on ${noTitle.join(",")}`,
     noAnnotations.length && `no annotations on ${noAnnotations.join(",")}`,
-    readNotMarked.length && `readOnlyHint is not true on the read${readNotMarked.length === 1 ? "" : "s"} ${readNotMarked.join(",")}`,
-    writeMarkedRead.length && `readOnlyHint is true on the write${writeMarkedRead.length === 1 ? "" : "s"} ${writeMarkedRead.join(",")}`,
+    readNotMarked.length && `readOnlyHint is not true on the read${plural(readNotMarked)} ${readNotMarked.join(",")}`,
+    writeMarkedRead.length && `readOnlyHint is true on the write${plural(writeMarkedRead)} ${writeMarkedRead.join(",")}`,
+    sensitiveNotMarked.length && `destructiveHint is not true on the sensitive write${plural(sensitiveNotMarked)} ${sensitiveNotMarked.join(",")}`,
+    otherMarked.length && `destructiveHint is true on ${otherMarked.join(",")}, which the contract does not mark sensitive`,
   ].filter(Boolean);
-  return { problems, detail: `${tools.length} tools, each with a title and annotations; reads readOnlyHint true, writes not` };
+  return { problems, detail: `${tools.length} tools, each with a title and annotations; reads readOnlyHint true, writes not; destructiveHint true exactly on the sensitive writes` };
 }
 
 /** `${label}-tool-annotations`: judgeToolAnnotations on the tools/list answer. */
@@ -1638,7 +1676,7 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     }
     const names = tools.map((t) => t.name);
     const cloudVersion = await liveCloudVersion(ctx);
-    const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw);
+    const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw, names);
     const detail = `tools/list${at} 200 tools=${names.join(",")}`;
     if (expected.error) {
       report.fail(`${label}-tools-list`, `${detail} (cannot tell which tools to expect: ${expected.error})`);
@@ -1648,12 +1686,20 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     const extra = names.filter((n) => !expected.required.includes(n) && !expected.optional.includes(n));
     // Tools that take the organization selector must carry it: tenancy is Cloud's, chosen per call by the client.
     const selected = (n) => expected.required.includes(n) || expected.optional.includes(n);
-    const mustSelect = expected.floor ? (n) => selected(n) && (n === "getPlatformSessions" || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
+    const mustSelect = expected.floor ? (n) => selected(n) && (ORGANIZATION_SCOPED_READS.includes(n) || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
     const noSelector = tools.filter((t) => mustSelect(t.name) && !t.inputSchema?.properties?.organizationId).map((t) => t.name);
     const why = [missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean);
-    if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
-    else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
+    // Production's version picked the set. A staging version is a label that orders no builds, so the list picked it, and the line says which set that is.
+    const cloud = `Cloud ${ctx.cloud.kind} ${expected.version}`;
+    const set = setLabel(expected.floor);
+    const older = expected.floor !== NEWEST_FLOOR ? `, not the newest (${setLabel(NEWEST_FLOOR)})` : "";
+    const picked = expected.chosenBy !== "list" ? cloud : expected.matched ? `${cloud}: the list is the ${set} set${older}; a staging version orders no builds, so the list picks the set` : `${cloud}: the list is none of the recorded sets, compared here with the newest, ${set}; a staging version orders no builds, so the list must be one of them`;
+    if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; ${picked})`);
+    else report.pass(`${label}-tools-list`, `${detail} (${picked})`);
     if (catalogOnly) return;
+    // The contract recorded this floor as the next release, and production has reached it: the docs still call its tools arriving.
+    // After the catalog-only return on purpose: the root path checks only the catalog, so the /mcp run reports this once per token.
+    if (expected.released === false) report.fail(`${label}-floor-released`, `${cloud} has reached the ${set} floor, which hosted/schemas/hosted-mcp-tools.json still marks released: false, so the docs call its tools arriving with the next release: drop "released" from that floor, run make generate and commit`);
 
     checkToolAnnotations(ctx, label, tools, at);
     await checkResourcesAndPrompts(ctx, label, client, at);
@@ -1664,7 +1710,8 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
       report.fail(`${label}-write-scope`, `the authorization server granted ${overGranted.join(", ")} to a token minted without ${overGranted.length === 1 ? "it" : "them"} (granted scope: ${scope}); no write tool was called`);
     } else if (withoutWriteScope) {
       if (writeTools.length) await checkWriteScope(ctx, label, client, tools, answers, writeTools, mcpPath);
-      else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${floorVersionRequiring(ctx.cloud.kind, WRITE_TOOLS[0])}; no write tools to refuse`);
+      else if (expected.chosenBy === "list") report.skip(`${label}-write-scope`, `${cloud} lists the ${set} set, which has no write tools to refuse`);
+      else report.skip(`${label}-write-scope`, `${cloud} is below the write-tool floor ${floorVersionRequiring(WRITE_TOOLS[0])}; no write tools to refuse`);
     } else if (writeToken) {
       report.skip(`${label}-write-scope`, `this is the supplied ${MEDIA_WRITE_SCOPES} token, so a write tool is not refused; the media steps below use it`);
     } else {
@@ -1687,7 +1734,7 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     }
     const { result, problem } = await callRead(call.name, call.arguments);
     if (problem) report.fail(`${label}-tools-call`, problem);
-    else if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned isError`);
+    else if (result.isError) report.fail(`${label}-tools-call`, `tools/call ${call.name} returned ${toolErrorDetail(result)}`);
     else report.pass(`${label}-tools-call`, `tools/call ${call.name} 200`);
   } finally {
     await client.close().catch(() => {});

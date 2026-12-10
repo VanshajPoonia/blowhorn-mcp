@@ -413,21 +413,42 @@ on both origins at every release (`make hosted-smoke-login`), and
 meshery/schemas annotates with `x-mcp`, each with its access (read or write),
 the scope its annotation names (reads included; Cloud requires a write
 tool's scope, and from layer5io/meshery-cloud#6604 a read tool's too), whether Cloud
-serves it, and a one-line summary. Its shape is
-`schemas/hosted-mcp-tools.schema.json`; `scripts/tools-contract.js` holds
-what a schema cannot (a scope's suffix matches the access, a floor names only
-served operations, floors rise and never drop a tool). `getUser` and
-`getFeaturesByOrganization` are in the contract (meshery/schemas
-`docs/mcp-operation-contract.md`) but not served, so no floor requires them.
+serves it, whether it is `sensitive` (its `destructive` hint: a write that can
+end or withdraw something a person set up), whether it is `planGated` (it
+answers `plan_required` in an organization whose plan lacks the feature, the
+Plan gate column of Cloud's `docs/reference/hosted-mcp-oauth.md`), and a
+one-line summary. Its shape is `schemas/hosted-mcp-tools.schema.json`;
+`scripts/tools-contract.js` holds what a schema cannot (a scope's suffix
+matches the access, a read is never sensitive, a floor names only served
+operations, floors rise and never drop a tool, only the highest floor may be
+unreleased). An operation with `served: false` is contract-only (in
+meshery/schemas `docs/mcp-operation-contract.md` but not listed by Cloud), so
+no floor may require it.
 
-A live Cloud version is held to the exact set of the highest floor it meets:
+A live production Cloud version is held to the exact set of the highest
+floor it meets. The highest floor may say `released: false`: it is the set
+the next Cloud release carries, which Cloud master and staging can serve
+before production does. Production below its version keeps the floor below,
+so the production smoke checks what production serves. The docs list only
+the released floors' tools as available and the rest as arriving with that
+release. When production reaches the version, `*-floor-released` fails until
+`released` is dropped and `make generate` rewrites the docs. Staging has no floors: it reports `staging-<label>`, where the
+label is the pull request the deployed build previews, a release name or
+`latest`, and a label orders no builds (a preview of an older pull request
+can carry newer code). So staging's `tools/list` must equal one of these sets
+exactly, and the smoke reports which one, or, when it is none, how it differs
+from the newest:
 
 <!-- BEGIN GENERATED hosted-tools:floors: scripts/generate.js writes this from hosted/schemas/hosted-mcp-tools.json; edit that file and run make generate -->
-| Floor | Production Cloud | Staging Cloud | Tools | Required from this floor on |
-|-------|------------------|---------------|-------|-----------------------------|
-| Below U6 | below 1.0.397 | below 6560 | 6, plus `getPlatformSessions` optional | `listContentItems`, `getContentItem`, `getEvents`, `getConnections`, `listSchedules` and `getScheduleById` |
-| U6 | 1.0.397 | 6560 | 9 | `getPlatformSessions` (now required), `insertContentItem` and `updateContentItem` |
-| media | 1.0.405 | 6568 | 14 | `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and `completeMediaAsset` |
+| Floor | Production Cloud | Tools | Required from this floor on |
+|-------|------------------|-------|-----------------------------|
+| Below U6 | below 1.0.397 | 6, plus `getPlatformSessions` optional | `listContentItems`, `getContentItem`, `getEvents`, `getConnections`, `listSchedules` and `getScheduleById` |
+| U6 | 1.0.397 | 9 | `getPlatformSessions` (now required), `insertContentItem` and `updateContentItem` |
+| media | 1.0.405 | 14 | `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and `completeMediaAsset` |
+| chrome-profile-mappings | 1.0.412 | 15 | `getChromeProfileMappings` |
+| schedule-controls | 1.0.415 | 23 | `updateContentItemFields`, `retractContentItem`, `createSchedule`, `updateSchedule`, `getOrgSchedulePause`, `getOrgScheduleStop`, `updateOrgSchedulePause` and `updateOrgScheduleStop` |
+| profiles-approvals | 1.0.416 | 37 | `getMentionAliases`, `listRequests`, `getRequest`, `getProfiles`, `getProfileById`, `getProfileConnections`, `getProfileConnectionMappings`, `getWorkspaces`, `getWorkspaceById`, `getProfilesOfWorkspace`, `getDesktopConnectionsOfOrganization`, `getUser`, `getOrgs` and `getFeaturesByOrganization` |
+| results | 1.0.418 (the next release; not live yet) | 45 | `getActivityResult`, `listActivityMetrics`, `listContentMetrics`, `listFollowerMetrics`, `listFollowerHistory`, `listFollowerDemographics`, `listRuns` and `getEntitlementSummary` |
 <!-- END GENERATED hosted-tools:floors -->
 
 The smoke derives each write's scope from the contract, so a write tool with
@@ -440,10 +461,15 @@ this table are generated from the contract by `make generate` (the root
 hand-written copy around them states a tool count.
 
 **When Cloud serves a new tool**: add its operation (name, access, scope,
-summary, `served: true`) in the order the public table should list it, add a
-floor with the first production and staging versions that serve it and the
-full required set, run `make generate`, then update the per-floor tests in
-`test/smoke-hosted.test.js`.
+`sensitive`, `planGated`, summary, `served: true`) from Cloud's
+`server/mcp/catalog.json` in the order the public table should list it. If
+the tool is merged in Cloud but not in a production release yet, add (or
+extend) the highest floor with `released: false` and the version of the next
+Cloud release (Cloud's release drafter names it, the next patch version);
+otherwise add a floor with the first production version that serves it. Each
+floor carries the full required set. Run `make generate`, then update the
+per-floor tests in `test/smoke-hosted.test.js`. When that release reaches
+production, drop `released`, run `make generate` and commit.
 
 ## OpenAI apps domain verification
 
@@ -695,7 +721,7 @@ which resolves `cloudflare:workers` to the DurableObject stub in
 | `test/oauth-contract.test.js` | The official MCP SDK OAuth client through the Worker, at `/mcp` and at the root: 401, discovery, registration, code with S256 and the `resource` of the URL opened, token, `tools/list`, `tools/call`; a token for one path's resource refused on the other |
 | `test/ratelimit.test.js` | Both Durable Object limits, their config and README tables, the fail-closed paths; `tools/call` and `resources/read` spending one caller budget (single, cased any way, or hidden behind a second `method` key; a batch carrying either refused uncounted); the list methods and `prompts/get` free |
 | `test/errors.test.js`, `test/vendor.test.js` | The error registry with its tombstones, and the vendored schema pin |
-| `test/check-cloud-version.test.js` | Version shapes: `production-vX.Y.Z` and `X.Y.Z`; `staging-N`, `N` and `staging-latest` (newer than every numbered staging build, never accepted as a minimum); anything else is unreadable and fails closed |
+| `test/check-cloud-version.test.js` | Version shapes: `production-vX.Y.Z` and `X.Y.Z` order production builds; `staging-<label>` (a pull request number, a release name or `latest`) is read as a label that orders nothing, so a staging minimum is refused with the reason; anything else is unreadable and fails closed |
 | `test/require-node.test.js` | The deploy's Node check |
 | `test/connections-summary.test.js` | The `getConnections` page contract run against fixture pages: an unfiltered and a filtered summary sum to `totalCount`, the empty match (the blowhorn-mcp#70 shape, `totalCount` 0 with a positive summary) is rejected and zeros or no summary accepted, a partial page still sums to `totalCount`, status and type filters follow the same rule |
 | `test/landing.test.js` | What counts as a browser navigation, that the inlined logo is `assets/blowhorn-logo.svg`, and the page's escaping |
@@ -727,7 +753,7 @@ with a real client, must pass before a change to this contract ships.
 | `schemas/vendor/` | The ErrorDefinition construct and meshery/schemas' core `api.yml`, byte for byte, pinned in `SOURCES.json` (`make hosted-schemas-refresh`) |
 | `schemas/generated/` | `org-required.schema.json`, generated from the vendored `api.yml` (never edited by hand) |
 | `errors/mcp.json` | The error code registry |
-| `schemas/hosted-mcp-tools.json`, `schemas/hosted-mcp-tools.schema.json` | The tool contract (every tool, its access, scope and summary, and the floors) and its shape; see [Tool floors](#tool-floors) |
+| `schemas/hosted-mcp-tools.json`, `schemas/hosted-mcp-tools.schema.json` | The tool contract (every tool, its access, scope, sensitive and plan-gated flags and summary, and the floors, the highest possibly unreleased) and its shape; see [Tool floors](#tool-floors) |
 | `scripts/` | check-drift, registry (the error registry check), tools-contract (the tool contract's schema and consistency rules), vendor (the vendor check), schemas-refresh, require-node (the deploy's Node check), smoke-hosted (the opt-in live smoke) |
 | `test/` | Behavior tests, above |
 | `wrangler.jsonc` | Worker config, the rate limits included |
@@ -865,10 +891,11 @@ any failure:
 | `mcp-get-401-root`, `mcp-post-401-root` | `GET /` and `POST /` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource"` |
 | `mcp-get-landing`, `mcp-get-landing-root` | `GET /mcp` and `GET /` with a browser `Accept` (`text/html`) and no `Authorization`: `200` HTML with the landing page headers, the logo, the deployment origin as the connector URL, the docs, site and GitHub links, and no script of the Worker's own (a Cloudflare Insights beacon the zone may append is ignored); the page is marked staging exactly when the origin is the staging origin |
 | `dcr`, `dcr-cleanup` | Registration of a public native client with a loopback redirect and the `scope` the test account will ask for ([Test account sign-in](#test-account-sign-in)): `201`, a `client_id`, `token_endpoint_auth_method` `none`, no `client_secret`, and a registered `scope`, when the answer names one, that holds every scope asked for; then an RFC 7592 delete if the answer offers one |
-| `mcp-token-*` | With a token: the official SDK client's `initialize` negotiates `2025-11-25`, `tools/list` (every page, following `nextCursor`; a cursor that repeats, or more than 20 pages, fails) is exactly the set `schemas/hosted-mcp-tools.json` names for the live Cloud version (read from Cloud's `/api/system/version`, never assumed; no "at least" and no ignored extras), and one read `tools/call` succeeds. A read refused with `403 insufficient_scope` fails, naming the tool and its contract scope ("this token does not hold it" for a supplied token), and a refusal whose challenge names first a scope other than the contract's fails naming both. A live version gets the highest floor in [Tool floors](#tool-floors) it meets, and a tool a lower floor does not list is an extra there and fails. Staging reports `staging-latest` while it tracks its moving head; that is newer than every numbered build, so it must list the highest floor's set. A missing or extra tool fails, and so does a Cloud version that cannot be fetched or parsed. At a floor, `getPlatformSessions` and the write tools must take `organizationId` |
-| `*-tool-annotations` | Once any tool carries a `title` or `annotations` (Cloud serves both today), every tool must carry a non-empty `title` and an `annotations` object, a read in `schemas/hosted-mcp-tools.json` must say `readOnlyHint: true`, and a write must not. A Cloud that serves neither is a named skip |
+| `mcp-token-*` | With a token: the official SDK client's `initialize` negotiates `2025-11-25`, `tools/list` (every page, following `nextCursor`; a cursor that repeats, or more than 20 pages, fails) is exactly the set `schemas/hosted-mcp-tools.json` names for the live Cloud version (read from Cloud's `/api/system/version`, never assumed; no "at least" and no ignored extras), and one read `tools/call` succeeds. A read refused with `403 insufficient_scope` fails, naming the tool and its contract scope ("this token does not hold it" for a supplied token), and a refusal whose challenge names first a scope other than the contract's fails naming both. A live production version gets the highest floor in [Tool floors](#tool-floors) it meets, and a tool a lower floor does not list is an extra there and fails. That is production. Staging reports `staging-<label>` (the pull request the deployed build previews, a release name or `latest`), and a label orders no builds, so staging's list must equal one of the recorded sets exactly; the line names the set, or says the list is none of them and compares it with the newest. A missing or extra tool fails, and so does a Cloud version that cannot be fetched or parsed. At a floor, `getPlatformSessions`, `getChromeProfileMappings` and the write tools must take `organizationId` |
+| `*-tool-annotations` | Once any tool carries a `title` or `annotations` (Cloud serves both today), every tool must carry a non-empty `title` and an `annotations` object, a read in `schemas/hosted-mcp-tools.json` must say `readOnlyHint: true`, and a write must not, and `destructiveHint: true` must be on exactly the contract's `sensitive` writes. A Cloud that serves neither is a named skip |
+| `*-floor-released` | Production only: fails when the live version has reached the floor `schemas/hosted-mcp-tools.json` still marks `released: false`, because the docs generated from it still call that floor's tools arriving. Drop `released` from the floor, run `make generate` and commit |
 | `*-resources`, `*-prompts` | Feature detected from `initialize`'s capabilities: a Cloud that does not advertise `resources` or `prompts` is a named skip citing layer5io/meshery-cloud#6606, never a failure, so a production Cloud before it still passes. Advertised, `resources/list` (every page) must list at least one resource and `resources/templates/list` must answer; `prompts/list` (every page) must list at least one prompt, and `prompts/get` of the first prompt with no required argument must answer at least one message. No resource is read: a `resources/read` spends the caller's rate limit and needs `account:read`, which the smoke does not ask for. Not run on the root token (`user-token-root-*`) |
-| `*-media-quota` | At the media floor, `getMediaAssetQuota` answers `200` with `driveConnections` as an array (empty, never null, when the caller has no Drive connection). The count is printed, never the connections. An empty array is the no-Drive signal that the next two checks read |
+| `*-media-quota` | At the media floor, `getMediaAssetQuota` answers `200` with `driveConnections` as an array (empty, never null, when the caller has no Drive connection). The count is printed, never the connections. An empty array is the no-Drive signal that the next two checks read. A `plan_required` tool error (the account's organization plan lacks the feature this plan-gated tool needs) is a named skip naming the feature and the plans that include it; any other tool error fails with its `code`, `httpStatus` and message |
 | `*-connections-summary`, `*-connections-summary-kind`, `*-connections-summary-status`, `*-connections-summary-type` | `getConnections` pages (blowhorn-mcp#70), each valid against `schemas/get-connections-page.schema.json` and `scripts/connections-summary.js`: `statusSummary`, when present, sums to `totalCount`, because it is counted over the same filtered set as `connections` and `totalCount`, not the current page and not the unfiltered connections. The first check calls with no filter and `pageSize` 50; the others add `kind` `["youtube"]` (the issue's reproduction), a `status` and a `type` the unfiltered list does not use (an unused enum value when the input lists its values, else a clearly absent one). A filter the tool's `inputSchema` does not list is a named skip and is never sent. An unfiltered summary that does not sum to `totalCount`, a page that breaks the schema, and an `isError` result fail. A **filtered** call that matched nothing, or whose summary equals the unfiltered one, yet reports a positive summary is the known Cloud defect (its summary still counts every kind): a named skip that cites blowhorn-mcp#70, never a failure, so it cannot block an unrelated release; the expected answer is zeros or an omitted summary. Cloud's `getConnectionsStatusSummary` has to take the same kind, status and type predicates as the list. Without `SMOKE_HOSTED_ORGANIZATION_ID` they skip. Only counts are printed, never a connection |
 | `user-login`, `user-consent`, `user-authorize`, `user-token` | With the test account and no MCP token: an authorization code + PKCE (S256) grant for the client `dcr` registered, with no browser (see [Test account sign-in](#test-account-sign-in)). Sign-in sets a session cookie, consent is accepted, the code arrives on `http://127.0.0.1:8976/oauth/callback` with the `state` sent, and the `token_endpoint` answers `200` with a Bearer `access_token` (if it is a JWT, its `aud` includes `<base>/mcp`) |
 | `user-token-root`, `user-token-root-initialize`, `user-token-root-tools-list` | After the `/mcp` checks, a second test-account sign-in mints a token with `resource=<base>` (the root resource) the same way; `user-token-root` is that mint (a skip when a step needs a person, else a pass or a fail, including an `invalid_target`). With it, `initialize` and the same exact `tools/list` catalog check run against `/`. No tool is called with it |

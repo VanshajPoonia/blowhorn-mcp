@@ -90,7 +90,7 @@ const LOCAL_ONLY_RULES = [
  * The launcher core and its tests handle each OS by name (blowhorn-ai/blowhorn#4703:
  * the blowhorn-axi launcher that shares the core runs on Windows). Naming a platform
  * in code is not a support claim, so that one rule is lifted there; the README,
- * the listings, the skill and the bin's messages are still held to it.
+ * the listings, the skill and the launcher's messages are still held to it.
  */
 const PLATFORM_CODE = /^(lib|test)\/[^/]+\.js$/;
 const PLATFORM_CLAIM_RULE = "no Windows or Linux support claims: macOS only";
@@ -235,7 +235,7 @@ function logo() {
   process.stdout.write(`ok ${file} is a 512x512 PNG\n`);
 }
 
-const TARBALL = ["LICENSE", "README.md", "bin/blowhorn-mcp.js", "lib/EngineRecord.schema.json", "lib/launcher-common.js", "package.json"];
+const TARBALL = ["LICENSE", "README.md", "launcher/blowhorn-mcp.js", "lib/EngineRecord.schema.json", "lib/launcher-common.js", "package.json"];
 
 // The file paths in `npm pack --dry-run --json` output for package `name`.
 // npm 10 and 11 print an array of packs; npm 12 prints an object keyed by
